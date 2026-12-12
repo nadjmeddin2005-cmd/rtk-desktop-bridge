@@ -1,0 +1,7 @@
+# Isolated bridge pipeline. RTK Desktop Bridge points RTK_CONFIG_DIR here,
+# so this does not overwrite or inherit the user's regular RTK pipeline.
+schema_version = 1
+
+[pipeline]
+name = "claude-desktop-bridge"
+extends = "rtk:posthook"

@@ -1,0 +1,5 @@
+RTK Desktop Bridge is an independent project.
+RTK is Copyright (c) RTK AI Labs and remains subject to its original licenses.
+Claude and Claude Desktop are products and marks of Anthropic; no affiliation or endorsement is implied.
+Python remains Python Software Foundation software under its applicable license.
+The official Python embeddable runtime carries its Microsoft runtime DLLs unchanged with the CPython Windows CRT notice; the RTK executable is built with static MSVC CRT linkage.

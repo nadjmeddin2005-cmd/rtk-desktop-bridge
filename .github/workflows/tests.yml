@@ -1,0 +1,67 @@
+name: Bridge tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python-tests:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        python-version: ['3.12', '3.13', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run Bridge unit tests
+        run: python -m unittest discover -s desktop/tests -v
+      - name: Validate PowerShell script syntax (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $files = @(
+            'Install.ps1',
+            'Uninstall.ps1',
+            'scripts/build-bundle.ps1'
+          )
+          foreach ($file in $files) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) $file), [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_.Message }
+              throw "PowerShell syntax validation failed: $file"
+            }
+            Write-Host "PowerShell syntax OK: $file"
+          }
+
+  upstream-source-check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify source snapshot and patch applicability
+        shell: pwsh
+        run: |
+          $root = (Get-Location).Path
+          $archive = Join-Path $root 'vendor\rtk-upstream-source.zip'
+          $expected = (Get-Content (Join-Path $root 'vendor\rtk-upstream-source.sha256') -Raw).Trim()
+          $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected.ToLowerInvariant()) { throw "Upstream source SHA-256 mismatch: $actual" }
+          $temp = Join-Path $env:RUNNER_TEMP 'rtk-upstream-check'
+          if (Test-Path $temp) { Remove-Item $temp -Recurse -Force }
+          Expand-Archive $archive $temp
+          $src = Join-Path $temp 'rtk-develop'
+          $cargo = Get-Content (Join-Path $src 'Cargo.toml') -Raw
+          if ($cargo -notmatch '(?m)^version\s*=\s*"0\.49\.0"\s*$') { throw 'Unexpected RTK version' }
+          git -C $src init --quiet
+          if ($LASTEXITCODE -ne 0) { throw 'git init failed' }
+          git -C $src apply --check (Join-Path $root 'patches\rtk-desktop-posthook.patch')
+          if ($LASTEXITCODE -ne 0) { throw 'RTK patch no longer applies to the pinned source snapshot' }

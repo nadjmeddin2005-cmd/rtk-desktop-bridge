@@ -1,0 +1,147 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1114,6 +1114,12 @@
+         #[command(subcommand)]
+         command: HookCommands,
+     },
++
++    /// Internal stdin adapter used by the Claude Desktop MCP bridge.
++    /// Hidden because it is a transport entry point, not a user-facing CLI.
++    #[cfg(feature = "engine")]
++    #[command(name = "_desktop-posthook", hide = true)]
++    DesktopPosthook,
+ }
+ 
+ #[derive(Debug, Subcommand)]
+@@ -2501,19 +2507,46 @@
+ /// would outlive the command and could write the ping marker back after
+ /// `forget` deleted it. Anything clap rejects (help, version, a passthrough
+ /// command) still runs it.
+-fn pings_telemetry(parsed: &Result<Cli, clap::Error>) -> bool {
+-    !matches!(
++#[cfg(feature = "engine")]
++fn parsed_is_desktop_posthook(parsed: &Result<Cli, clap::Error>) -> bool {
++    matches!(
+         parsed,
+         Ok(Cli {
+-            command: Commands::Hook { .. }
+-                | Commands::Telemetry {
+-                    command: core::telemetry_cmd::TelemetrySubcommand::Forget,
+-                },
++            command: Commands::DesktopPosthook,
+             ..
+         })
+     )
+ }
+ 
++#[cfg(not(feature = "engine"))]
++fn parsed_is_desktop_posthook(_parsed: &Result<Cli, clap::Error>) -> bool {
++    false
++}
++
++#[cfg(feature = "engine")]
++fn is_desktop_posthook_command(command: &Commands) -> bool {
++    matches!(command, Commands::DesktopPosthook)
++}
++
++#[cfg(not(feature = "engine"))]
++fn is_desktop_posthook_command(_command: &Commands) -> bool {
++    false
++}
++
++fn pings_telemetry(parsed: &Result<Cli, clap::Error>) -> bool {
++    !parsed_is_desktop_posthook(parsed)
++        && !matches!(
++            parsed,
++            Ok(Cli {
++                command: Commands::Hook { .. }
++                    | Commands::Telemetry {
++                        command: core::telemetry_cmd::TelemetrySubcommand::Forget,
++                    },
++                ..
++            })
++        )
++}
++
+ fn meta_command_name(command: &Commands) -> Option<&'static str> {
+     match command {
+         Commands::Gain(..) => Some("gain"),
+@@ -2552,13 +2585,15 @@
+     // Skip for Gain (shows its own inline warning), Init/Verify (manage the
+     // hook themselves), and Hook: its stderr lands in the agent's hook
+     // stream, and the parse behind the check has no place on the hook path.
+-    if !matches!(
+-        cli.command,
+-        Commands::Gain(..)
+-            | Commands::Init { .. }
+-            | Commands::Verify { .. }
+-            | Commands::Hook { .. }
+-    ) {
++    if !is_desktop_posthook_command(&cli.command)
++        && !matches!(
++            cli.command,
++            Commands::Gain(..)
++                | Commands::Init { .. }
++                | Commands::Verify { .. }
++                | Commands::Hook { .. }
++        )
++    {
+         hooks::hook_check::maybe_warn();
+     }
+ 
+@@ -3742,6 +3777,12 @@
+             }
+         },
+ 
++        #[cfg(feature = "engine")]
++        Commands::DesktopPosthook => {
++            hooks::posthook::run_stdin()?;
++            0
++        }
++
+         Commands::Rewrite { args } => {
+             let cmd = args.join(" ");
+             hooks::rewrite_cmd::run(&cmd)?;
+@@ -4133,6 +4174,15 @@
+     use crate::core::test_isolation;
+     use std::cell::Cell;
+ 
++    #[cfg(feature = "engine")]
++    #[test]
++    fn desktop_posthook_is_an_internal_non_operational_command() {
++        let parsed = try_parse_cli_from(["rtk", "_desktop-posthook"]).expect("hidden adapter should parse");
++        assert!(matches!(&parsed.command, Commands::DesktopPosthook));
++        assert!(!is_operational_command(&parsed.command));
++        assert!(!pings_telemetry(&Ok(parsed)));
++    }
++
+     #[test]
+     fn test_cargo_cli_preserves_global_options_and_separators() {
+         for args in [
+--- a/src/hooks/posthook.rs
++++ b/src/hooks/posthook.rs
+@@ -73,6 +73,24 @@
+     }
+ }
+ 
++/// Read one synthetic PostToolUse event from stdin. This is the narrow adapter
++/// used by RTK's Claude Desktop MCP bridge; it shares the exact same filtering
++/// pipeline as the Claude Code PostToolUse hook and emits nothing on passthrough.
++pub fn run_stdin() -> anyhow::Result<()> {
++    use std::io::Read;
++
++    const MAX_EVENT_BYTES: u64 = 64 * 1024 * 1024;
++    let mut input = Vec::new();
++    io::stdin().take(MAX_EVENT_BYTES).read_to_end(&mut input)?;
++    if input.is_empty() {
++        return Ok(());
++    }
++    let event: Value = serde_json::from_slice(&input)
++        .map_err(|error| anyhow::anyhow!("invalid desktop posthook JSON: {error}"))?;
++    run(&event);
++    Ok(())
++}
++
+ /// Full pipeline behind the fail-open envelope. `None` = emit nothing.
+ fn process(event: &Value) -> Option<(String, LoadedPipeline)> {
+     if crate::core::user_env::var("RTK_DISABLED").as_deref() == Some("1") {
