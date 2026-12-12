@@ -63,5 +63,17 @@ jobs:
           if ($cargo -notmatch '(?m)^version\s*=\s*"0\.49\.0"\s*$') { throw 'Unexpected RTK version' }
           git -C $src init --quiet
           if ($LASTEXITCODE -ne 0) { throw 'git init failed' }
-          git -C $src apply --check (Join-Path $root 'patches\rtk-desktop-posthook.patch')
+
+          # Git for Windows may check out *.patch as CRLF when autocrlf is
+          # enabled. Normalize explicitly because CRLF patch context does not
+          # match the LF source files inside the pinned ZIP archive.
+          $patchPath = Join-Path $root 'patches\rtk-desktop-posthook.patch'
+          $patchText = [System.IO.File]::ReadAllText($patchPath)
+          $patchText = $patchText.Replace("`r`n", "`n")
+          $normalizedPatch = Join-Path $env:RUNNER_TEMP 'rtk-desktop-posthook.lf.patch'
+          [System.IO.File]::WriteAllText($normalizedPatch, $patchText, [System.Text.UTF8Encoding]::new($false))
+
+          git -C $src -c core.autocrlf=false apply --check $normalizedPatch
           if ($LASTEXITCODE -ne 0) { throw 'RTK patch no longer applies to the pinned source snapshot' }
+          git -C $src -c core.autocrlf=false apply $normalizedPatch
+          if ($LASTEXITCODE -ne 0) { throw 'RTK patch could not be applied to the pinned source snapshot' }

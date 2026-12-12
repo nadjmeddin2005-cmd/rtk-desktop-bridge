@@ -1,4 +1,17 @@
-# Validation report — RTK Desktop Bridge All-in-One 1.2.0
+# Validation report — RTK Desktop Bridge All-in-One 1.2.1
+
+## 1.2.1 CI failure analysis and fixes
+
+- Windows Python matrix failures were caused by a POSIX-specific test assumption: it asserted the single argument `hello world` must appear with single quotes in the rendered command. On Windows, `subprocess.list2cmdline` correctly displays Windows quoting, and the test should check the actual argv array instead. The test now mocks the process boundary and asserts `hello world` remains one argv element.
+- The upstream patch check failed because Git for Windows can convert checked-out `.patch` files to CRLF when `core.autocrlf` is enabled, while the pinned source archive contains LF source files. The CI and release build now normalize the patch into a UTF-8/LF temporary file and apply it with `core.autocrlf=false`. `.gitattributes` also preserves `.patch` and `.diff` as LF.
+- The source check now runs both `git apply --check` and `git apply` against the exact pinned source archive.
+
+## Checks completed for the 1.2.1 correction in this packaging environment
+
+- Bridge unit tests: **17/17 passed** with the corrected cross-platform argv test.
+- Patch applies successfully to the exact pinned RTK source archive after normalizing a CRLF copy of the patch back to LF (reproduces the Windows checkout condition).
+- RTK source archive SHA-256 remains unchanged and matches the pinned checksum.
+- Windows-hosted GitHub Actions must be rerun to verify the fixes in the actual target environment.
 
 ## Checks completed in the packaging environment
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.1 — Windows CI reliability fixes
+
+- Fixes the argument-preservation unit test so it validates the actual subprocess argv list, independent of Windows/POSIX command-display quoting.
+- Normalizes the RTK patch file to LF before applying it on Windows, avoiding Git for Windows `core.autocrlf` conversion failures against the LF source snapshot.
+- Adds `.gitattributes` rules that preserve patch files as LF in future checkouts.
+- Makes the upstream source CI check both validate and actually apply the patch after checking it.
+- Keeps the RTK 0.49.0 source snapshot and Bridge server 1.1.0 unchanged.
+
 ## 1.2.0 — All-in-One Windows distribution
 
 - Adds full RTK CLI build with the RTK Engine and the tested Desktop posthook patch.

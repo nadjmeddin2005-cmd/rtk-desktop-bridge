@@ -49,6 +49,12 @@ if (Test-Path $BuildRoot) { Remove-Item $BuildRoot -Recurse -Force }
 New-Item -ItemType Directory -Path $BuildRoot -Force | Out-Null
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 
+# Normalize the patch to LF. Windows Git may otherwise convert the checked-out
+# patch file to CRLF, which makes git apply reject the LF upstream source.
+$NormalizedPatchPath = Join-Path $BuildRoot 'rtk-desktop-posthook.lf.patch'
+$PatchText = [System.IO.File]::ReadAllText($PatchPath).Replace("`r`n", "`n")
+[System.IO.File]::WriteAllText($NormalizedPatchPath, $PatchText, [System.Text.UTF8Encoding]::new($false))
+
 Write-Host 'Extracting pinned RTK upstream source...' -ForegroundColor Cyan
 Expand-Archive -LiteralPath $VendorArchive -DestinationPath $SourceExtract -Force
 $RtkSource = Join-Path $SourceExtract 'rtk-develop'
@@ -71,9 +77,9 @@ Copy-Item $RtkSource $PatchedSource -Recurse -Force
 Push-Location $PatchedSource
 try {
     git init --quiet
-    & git apply --check $PatchPath
+    & git -c core.autocrlf=false apply --check $NormalizedPatchPath
     Assert-LastExitCode 'RTK Desktop posthook patch check'
-    & git apply $PatchPath
+    & git -c core.autocrlf=false apply $NormalizedPatchPath
     Assert-LastExitCode 'RTK Desktop posthook patch application'
 } finally {
     Pop-Location
@@ -138,7 +144,7 @@ Copy-RequiredFile (Join-Path $ProjectRoot 'desktop\CLAUDE_DESKTOP_INSTRUCTIONS.m
 Copy-RequiredFile (Join-Path $ProjectRoot 'vendor\rtk-upstream-source.zip') (Join-Path $SourceDir 'rtk-upstream-source.zip')
 Copy-RequiredFile (Join-Path $ProjectRoot 'vendor\rtk-upstream-source.sha256') (Join-Path $SourceDir 'rtk-upstream-source.sha256')
 Copy-RequiredFile (Join-Path $ProjectRoot 'vendor\UPSTREAM_SNAPSHOT.md') (Join-Path $SourceDir 'UPSTREAM_SNAPSHOT.md')
-Copy-RequiredFile $PatchPath (Join-Path $SourceDir 'rtk-desktop-posthook.patch')
+Copy-RequiredFile $NormalizedPatchPath (Join-Path $SourceDir 'rtk-desktop-posthook.patch')
 Copy-RequiredFile (Join-Path $ProjectRoot 'LICENSE') (Join-Path $LicenseDir 'BRIDGE-LICENSE.txt')
 Copy-RequiredFile (Join-Path $ProjectRoot 'THIRD_PARTY_NOTICES.md') (Join-Path $LicenseDir 'THIRD_PARTY_NOTICES.md')
 Copy-RequiredFile (Join-Path $ProjectRoot 'licenses\RTK-CLI-LICENSE.txt') (Join-Path $LicenseDir 'RTK-CLI-LICENSE.txt')
@@ -182,7 +188,7 @@ Copy-RequiredFile (Join-Path $ProjectRoot 'Install.cmd') (Join-Path $BundleRoot 
 Copy-RequiredFile (Join-Path $ProjectRoot 'Uninstall.ps1') (Join-Path $BundleRoot 'Uninstall.ps1')
 @'
 Product: RTK Desktop Bridge All-in-One
-Bundle version: 1.2.0
+Bundle version: 1.2.1
 Bridge server version: 1.1.0
 RTK CLI version: 0.49.0
 Python runtime: 3.14.11 x64 embeddable

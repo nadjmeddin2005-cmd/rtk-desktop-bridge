@@ -25,8 +25,43 @@ class BridgeTests(unittest.TestCase):
         self.assertGreaterEqual(len(tools["result"]["tools"]), 6)
 
     def test_no_shell_argument_splitting_for_rtk_run(self):
+        # Validate the argument vector passed to subprocess, not the platform-
+        # specific display string or a child process' console behavior. Windows
+        # uses different quoting rules from POSIX, but argv must preserve the
+        # final value as one argument on every platform.
         with tempfile.TemporaryDirectory() as folder:
-            result = bridge._exec_program(sys.executable, ["-c", "import sys; print(repr(sys.argv[1]))", "hello world"], folder, 10, False, 10000)
+            old_find = bridge._find_rtk
+            old_run = bridge._run_process
+            captured = {}
+            try:
+                bridge._find_rtk = lambda: None
+
+                def fake_run(argv, cwd, timeout):
+                    captured["argv"] = list(argv)
+                    captured["cwd"] = cwd
+                    captured["timeout"] = timeout
+                    return 0, repr(argv[-1]), "", 1
+
+                bridge._run_process = fake_run
+                result = bridge._exec_program(
+                    sys.executable,
+                    ["-c", "import sys; print(repr(sys.argv[1]))", "hello world"],
+                    folder,
+                    10,
+                    False,
+                    10000,
+                )
+            finally:
+                bridge._find_rtk = old_find
+                bridge._run_process = old_run
+
+        self.assertEqual(captured["argv"][-1], "hello world")
+        self.assertEqual(captured["argv"], [
+            sys.executable,
+            "-c",
+            "import sys; print(repr(sys.argv[1]))",
+            "hello world",
+        ])
         self.assertIn("'hello world'", result)
         self.assertIn("Exit code: 0", result)
 

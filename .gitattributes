@@ -1,0 +1,4 @@
+# Keep patch files LF so git apply context matches the LF source archive.
+*.patch text eol=lf
+*.diff text eol=lf
+*.zip binary
