@@ -1,6 +1,131 @@
+diff --git a/src/core/retriever.rs b/src/core/retriever.rs
+index 0deb5e0..431096f 100644
+--- a/src/core/retriever.rs
++++ b/src/core/retriever.rs
+@@ -919,7 +919,11 @@ fn recall_from(conn: &Connection, args: &RecallArgs, writer: &mut impl Write) ->
+     let sliced: Vec<u8> = if args.full {
+         full.clone()
+     } else if let Some(n) = args.from {
+-        slice_from_line(&full, n).to_vec()
++        let tail = slice_from_line(&full, n);
++        match args.lines {
++            Some(count) => slice_first_lines(tail, count).to_vec(),
++            None => tail.to_vec(),
++        }
+     } else if let Some(n) = args.lines {
+         slice_first_lines(&full, n).to_vec()
+     } else {
+diff --git a/src/hooks/posthook.rs b/src/hooks/posthook.rs
+index ad6ecdb..1b0cbae 100644
+--- a/src/hooks/posthook.rs
++++ b/src/hooks/posthook.rs
+@@ -73,6 +73,57 @@ pub fn run(event: &Value) {
+     }
+ }
+ 
++/// When the output is one contiguous cut of the original (`head`, an
++/// `[N lines elided]` marker, `tail`), add the command that recalls only the cut
++/// lines. The range is verified line by line against the original; anything
++/// else keeps the hint unchanged.
++fn with_elided_range(hint: String, raw: &str, filtered: &str) -> String {
++    let Some(id) = hint
++        .strip_prefix("[full output: rtk recall ")
++        .and_then(|rest| rest.strip_suffix(']'))
++    else {
++        return hint;
++    };
++    let raw: Vec<&str> = raw.lines().collect();
++    let shown: Vec<&str> = filtered.lines().collect();
++    let marker = shown.iter().enumerate().find_map(|(i, line)| {
++        let count = line.strip_prefix('[')?.strip_suffix(" lines elided]")?;
++        Some((i, count.parse::<usize>().ok()?))
++    });
++    let Some((head, count)) = marker else {
++        return hint;
++    };
++    let tail = shown.len() - head - 1;
++    let exact = head.checked_add(count).and_then(|n| n.checked_add(tail)) == Some(raw.len())
++        && raw[..head] == shown[..head]
++        && raw[head + count..] == shown[head + 1..];
++    if !exact {
++        return hint;
++    }
++    format!(
++        "{hint}\n[elided lines only: rtk recall {id} --from {} --lines {count} (or --grep TEXT)]",
++        head + 1
++    )
++}
++
++/// Read one synthetic PostToolUse event from stdin. This is the narrow adapter
++/// used by RTK's Claude Desktop MCP bridge; it shares the exact same filtering
++/// pipeline as the Claude Code PostToolUse hook and emits nothing on passthrough.
++pub fn run_stdin() -> anyhow::Result<()> {
++    use std::io::Read;
++
++    const MAX_EVENT_BYTES: u64 = 64 * 1024 * 1024;
++    let mut input = Vec::new();
++    io::stdin().take(MAX_EVENT_BYTES).read_to_end(&mut input)?;
++    if input.is_empty() {
++        return Ok(());
++    }
++    let event: Value = serde_json::from_slice(&input)
++        .map_err(|error| anyhow::anyhow!("invalid desktop posthook JSON: {error}"))?;
++    run(&event);
++    Ok(())
++}
++
+ /// Full pipeline behind the fail-open envelope. `None` = emit nothing.
+ fn process(event: &Value) -> Option<(String, LoadedPipeline)> {
+     if crate::core::user_env::var("RTK_DISABLED").as_deref() == Some("1") {
+@@ -879,6 +930,7 @@ fn process_shell(
+ 
+     let slug = format!("bash_{first_word}");
+     let hint = tee::posthook_tee_hint(config, &raw_combined, &slug);
++    let hint = hint.map(|h| with_elided_range(h, stdout, &filtered_stdout));
+     let composed_stdout = match hint {
+         Some(h) => format!("{filtered_stdout}\n{h}"),
+         None => filtered_stdout,
+@@ -2280,3 +2332,24 @@ mod tests {
+         assert_eq!(basename_of("https://docs.rs/toon-format"), "docs.rs");
+     }
+ }
++
++#[cfg(test)]
++mod elided_range_tests {
++    use super::with_elided_range;
++
++    const HINT: &str = "[full output: rtk recall abc123]";
++
++    #[test]
++    fn names_the_exact_cut_range() {
++        let out = with_elided_range(HINT.into(), "a\nb\nc\nd\ne\n", "a\n[3 lines elided]\ne");
++        assert!(out.contains("rtk recall abc123 --from 2 --lines 3"), "{out}");
++    }
++
++    #[test]
++    fn leaves_hint_alone_when_lines_do_not_match() {
++        let out = with_elided_range(HINT.into(), "a\nb\nc\nd\ne\n", "x\n[3 lines elided]\ne");
++        assert_eq!(out, HINT);
++        let out = with_elided_range(HINT.into(), "a\nb\n", "a\n[9 lines elided]\nb");
++        assert_eq!(out, HINT);
++    }
++}
+diff --git a/src/lib.rs b/src/lib.rs
+index aa409a2..853bb47 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -1114,6 +1114,12 @@
+@@ -844,8 +844,8 @@ enum Commands {
+         /// Start from this 1-based line of the full output
+         #[arg(long)]
+         from: Option<usize>,
+-        /// Return only the first N lines of the full output
+-        #[arg(long, conflicts_with = "from")]
++        /// Return only N lines: the first N, or N lines starting at --from
++        #[arg(long)]
+         lines: Option<usize>,
+         /// Filter recalled lines by regex
+         #[arg(long)]
+@@ -1114,6 +1114,12 @@ enum Commands {
          #[command(subcommand)]
          command: HookCommands,
      },
@@ -13,7 +138,7 @@
  }
  
  #[derive(Debug, Subcommand)]
-@@ -2501,19 +2507,46 @@
+@@ -2501,19 +2507,46 @@ fn require_single_script(subcommand: &str, shell: Option<&str>, command: &[Strin
  /// would outlive the command and could write the ping marker back after
  /// `forget` deleted it. Anything clap rejects (help, version, a passthrough
  /// command) still runs it.
@@ -66,7 +191,7 @@
  fn meta_command_name(command: &Commands) -> Option<&'static str> {
      match command {
          Commands::Gain(..) => Some("gain"),
-@@ -2552,13 +2585,15 @@
+@@ -2552,13 +2585,15 @@ fn run_cli() -> Result<i32> {
      // Skip for Gain (shows its own inline warning), Init/Verify (manage the
      // hook themselves), and Hook: its stderr lands in the agent's hook
      // stream, and the parse behind the check has no place on the hook path.
@@ -89,7 +214,7 @@
          hooks::hook_check::maybe_warn();
      }
  
-@@ -3742,6 +3777,12 @@
+@@ -3742,6 +3777,12 @@ fn run_cli() -> Result<i32> {
              }
          },
  
@@ -102,7 +227,7 @@
          Commands::Rewrite { args } => {
              let cmd = args.join(" ");
              hooks::rewrite_cmd::run(&cmd)?;
-@@ -4133,6 +4174,15 @@
+@@ -4133,6 +4174,15 @@ mod tests {
      use crate::core::test_isolation;
      use std::cell::Cell;
  
@@ -118,30 +243,3 @@
      #[test]
      fn test_cargo_cli_preserves_global_options_and_separators() {
          for args in [
---- a/src/hooks/posthook.rs
-+++ b/src/hooks/posthook.rs
-@@ -73,6 +73,24 @@
-     }
- }
- 
-+/// Read one synthetic PostToolUse event from stdin. This is the narrow adapter
-+/// used by RTK's Claude Desktop MCP bridge; it shares the exact same filtering
-+/// pipeline as the Claude Code PostToolUse hook and emits nothing on passthrough.
-+pub fn run_stdin() -> anyhow::Result<()> {
-+    use std::io::Read;
-+
-+    const MAX_EVENT_BYTES: u64 = 64 * 1024 * 1024;
-+    let mut input = Vec::new();
-+    io::stdin().take(MAX_EVENT_BYTES).read_to_end(&mut input)?;
-+    if input.is_empty() {
-+        return Ok(());
-+    }
-+    let event: Value = serde_json::from_slice(&input)
-+        .map_err(|error| anyhow::anyhow!("invalid desktop posthook JSON: {error}"))?;
-+    run(&event);
-+    Ok(())
-+}
-+
- /// Full pipeline behind the fail-open envelope. `None` = emit nothing.
- fn process(event: &Value) -> Option<(String, LoadedPipeline)> {
-     if crate::core::user_env::var("RTK_DISABLED").as_deref() == Some("1") {

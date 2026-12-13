@@ -31,7 +31,7 @@ def main() -> int:
         stderr=subprocess.PIPE,
         timeout=45,
         check=False,
-        env=os.environ.copy(),
+        env={**os.environ, "RTK_DESKTOP_DIAGNOSTICS": "1"},
     )
     if completed.returncode != 0:
         sys.stderr.write(completed.stderr.decode("utf-8", "replace"))

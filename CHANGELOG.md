@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- `rtk_read` accepts `from`/`lines`.
+- Command results no longer echo the command, duration or processing label; `exit N` appears on failure.
+- Truncated output is saved under `recall/` (last 50) and can be read back; default command limit is 20,000 characters.
+- Python search fallback: 50 matches by default, grouped by file, long lines clipped, remainder counted.
+- npm/pnpm/cargo shortcuts and the posthook test are no longer listed by default.
+- Local `usage.jsonl` size log.
+- `rtk recall --from N --lines M` and an exact-range hint for single cuts.
+
 ## 1.2.1 — Windows CI reliability fixes
 
 - Fixes the argument-preservation unit test so it validates the actual subprocess argv list, independent of Windows/POSIX command-display quoting.

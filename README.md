@@ -39,7 +39,9 @@ Install is per-user under `%LOCALAPPDATA%\RTK\ClaudeDesktopBridge`. The installe
 
 ## What it does — and does not do
 
-- It provides MCP tools such as `rtk_run`, `rtk_shell`, `rtk_read`, `rtk_search`, `rtk_tree`, `rtk_git`, `rtk_npm`, `rtk_pnpm`, `rtk_cargo`, `rtk_status`, and `rtk_posthook_test`.
+- It provides MCP tools such as `rtk_run`, `rtk_shell`, `rtk_read`, `rtk_search`, `rtk_tree`, `rtk_git`, and `rtk_status`. npm, pnpm and Cargo go through `rtk_run`; set `RTK_DESKTOP_DIAGNOSTICS=1` to also list the diagnostic and shortcut tools.
+- Output sizes (no content) are logged to `usage.jsonl`; set `RTK_DESKTOP_LOG=0` to turn this off.
+- Truncated output is saved unfiltered under `recall/` (last 50 files) and may contain secrets printed by a command.
 - It runs locally over MCP stdio; it does not start a network listener.
 - Claude must call the RTK MCP tools. Claude Desktop's built-in tools are not transparently intercepted by this bridge.
 - `rtk_tree` and `rtk_search` use safe Python fallbacks on Windows when the native command dependencies are unavailable.

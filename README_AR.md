@@ -38,7 +38,9 @@
 
 ## ما الذي يفعله الجسر؟ وما الذي لا يفعله؟
 
-- يوفر أدوات مثل `rtk_run` و`rtk_shell` و`rtk_read` و`rtk_search` و`rtk_tree` و`rtk_git` و`rtk_npm` و`rtk_pnpm` و`rtk_cargo` و`rtk_status` و`rtk_posthook_test`.
+- يوفر أدوات مثل `rtk_run` و`rtk_shell` و`rtk_read` و`rtk_search` و`rtk_tree` و`rtk_git` و`rtk_status`. أوامر npm وpnpm وCargo تمر عبر `rtk_run`، ولإظهار أدوات التشخيص والاختصارات اضبط `RTK_DESKTOP_DIAGNOSTICS=1`.
+- تُسجل أحجام المخرجات فقط (دون المحتوى) في `usage.jsonl`، ولإيقاف ذلك اضبط `RTK_DESKTOP_LOG=0`.
+- المخرجات المقصوصة تُحفظ كاملة دون ترشيح في مجلد `recall/` (آخر 50 ملفاً)، وقد تحتوي أسراراً طبعها أمر ما.
 - يعمل محلياً عبر MCP stdio ولا يفتح منفذ شبكة.
 - يجب على Claude استدعاء أدوات RTK. لا يعترض الجسر تلقائياً أدوات Claude Desktop الداخلية.
 - يستخدم `rtk_tree` و`rtk_search` مسارات Python احتياطية آمنة على Windows عند غياب الاعتماديات المناسبة.

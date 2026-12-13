@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
 import locale
 import os
@@ -20,7 +21,16 @@ SERVER_VERSION = "1.1.0"
 MAX_EVENT_BYTES = 64 * 1024 * 1024
 DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 900
-DEFAULT_OUTPUT_CHARS = 60_000
+DEFAULT_OUTPUT_CHARS = 20_000
+READ_OUTPUT_CHARS = 60_000
+MAX_SAVED_OUTPUTS = 50
+MAX_LOG_BYTES = 1024 * 1024
+DEFAULT_SEARCH_RESULTS = 50
+SEARCH_LINE_CHARS = 200
+# Still callable, but not advertised: npm/pnpm/cargo are covered by rtk_run, and
+# the posthook test is a diagnostic. RTK_DESKTOP_DIAGNOSTICS=1 lists them all.
+UNLISTED_TOOLS = {"rtk_npm", "rtk_pnpm", "rtk_cargo", "rtk_posthook_test"}
+_raw_chars: list[int] = []
 MAX_OUTPUT_CHARS = 1_000_000
 ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
 
@@ -97,7 +107,7 @@ TOOLS = [
     },
     {
         "name": "rtk_read",
-        "description": "Read one or more text files through RTK's native read filter. Use full/default content for source code; choose minimal/aggressive only when a structural preview is enough.",
+        "description": "Read one or more text files through RTK's native read filter. Use full/default content for source code; choose minimal/aggressive only when a structural preview is enough. For large files, find the line with rtk_search, then read only that part with from/lines (raw text, level is ignored).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -105,6 +115,8 @@ TOOLS = [
                 "level": {"type": "string", "enum": ["none", "minimal", "aggressive"], "default": "none"},
                 "cwd": {"type": "string"},
                 "line_numbers": {"type": "boolean", "default": False},
+                "from": {"type": "integer", "minimum": 1, "description": "First line to read."},
+                "lines": {"type": "integer", "minimum": 1, "description": "Number of lines (default 200 when from is set)."},
             },
             "required": ["paths"],
             "additionalProperties": False,
@@ -116,6 +128,7 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "max_results": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Python fallback only: matches to show (default 50)."},
                 "pattern": {"type": "string"},
                 "paths": {"type": "array", "items": {"type": "string"}},
                 "args": {"type": "array", "items": {"type": "string"}, "description": "Additional grep/rg arguments, e.g. ['-i','--glob','*.rs']."},
@@ -241,12 +254,63 @@ def _decode(data: bytes) -> str:
             return data.decode("utf-8", errors="replace")
 
 
+def _save_full_output(text: str) -> Path | None:
+    """Keep the untruncated text on disk so that any part of it can be read back."""
+    try:
+        folder = RTK_HOME / "recall"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / (hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16] + ".txt")
+        path.write_bytes(text.encode("utf-8", "replace"))
+        saved = sorted(folder.glob("*.txt"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for old in saved[MAX_SAVED_OUTPUTS:]:
+            if old != path:
+                old.unlink(missing_ok=True)
+        return path
+    except OSError as exc:
+        _stderr(f"could not save full output; returning it untruncated: {exc}")
+        return None
+
+
 def _truncate(text: str, limit: int) -> tuple[str, bool]:
     if len(text) <= limit:
         return text, False
+    path = _save_full_output(text)
+    if path is None:
+        return text, False
     keep_head = int(limit * 0.70)
     keep_tail = limit - keep_head
-    return text[:keep_head] + "\n\n[RTK Desktop Bridge: output truncated to fit the configured character limit]\n\n" + text[-keep_tail:], True
+    head, tail = text[:keep_head], text[-keep_tail:]
+    # Cut at line boundaries where possible, so the omitted range is exact.
+    if "\n" in head:
+        head = head[:head.rindex("\n") + 1]
+    if "\n" in tail[:-1]:
+        tail = tail[tail.index("\n") + 1:]
+    first = head.count("\n") + 1
+    last = text[:len(text) - len(tail)].count("\n")
+    where = f"lines {first}-{last}" if last >= first and head.endswith("\n") else "middle of a long line"
+    marker = (f"\n[truncated: {where} omitted. Full output: {path} "
+              "(rtk_read with from/lines, or rtk_search)]\n")
+    return head + marker + tail, True
+
+
+def _read_range(paths: list[str], cwd_arg: Any, start: Any, count: Any, numbered: bool) -> str:
+    cwd = Path(_working_directory(cwd_arg))
+    first = _bounded_int(start, 1, 1, 10**9)
+    wanted = _bounded_int(count, 200, 1, 100_000)
+    sections: list[str] = []
+    for raw in paths:
+        path = Path(raw).expanduser()
+        path = path if path.is_absolute() else cwd / path
+        picked: list[str] = []
+        total = 0
+        with path.open("rb") as stream:
+            for total, line in enumerate(stream, 1):
+                if first <= total < first + wanted:
+                    value = _decode(line).rstrip("\r\n")
+                    picked.append(f"{total}:{value}" if numbered else value)
+        shown = f"lines {first}-{first + len(picked) - 1}" if picked else "no lines in range"
+        sections.append("\n".join([f"[{raw}: {shown} of {total}]", *picked]))
+    return _truncate("\n".join(sections), READ_OUTPUT_CHARS)[0]
 
 
 def _fallback_normalize(text: str) -> str:
@@ -334,7 +398,9 @@ def _run_process(argv: list[str], cwd: str, timeout: int) -> tuple[int, str, str
             check=False,
         )
         duration_ms = int((time.monotonic() - start) * 1000)
-        return completed.returncode, _decode(completed.stdout), _decode(completed.stderr), duration_ms
+        stdout_text, stderr_text = _decode(completed.stdout), _decode(completed.stderr)
+        _raw_chars.append(len(stdout_text) + len(stderr_text))
+        return completed.returncode, stdout_text, stderr_text, duration_ms
     except subprocess.TimeoutExpired as exc:
         duration_ms = int((time.monotonic() - start) * 1000)
         out = _decode(exc.stdout or b"")
@@ -347,19 +413,49 @@ def _run_process(argv: list[str], cwd: str, timeout: int) -> tuple[int, str, str
         return 126, "", f"Could not start process: {exc}", int((time.monotonic() - start) * 1000)
 
 
+def _listed_tools() -> list[dict[str, Any]]:
+    if os.environ.get("RTK_DESKTOP_DIAGNOSTICS") == "1":
+        return TOOLS
+    return [tool for tool in TOOLS if tool["name"] not in UNLISTED_TOOLS]
+
+
+def _log_usage(tool: str, raw_chars: int | None, returned_chars: int) -> None:
+    """Sizes only: no commands, paths or content. RTK_DESKTOP_LOG=0 turns it off."""
+    if os.environ.get("RTK_DESKTOP_LOG") == "0":
+        return
+    try:
+        path = RTK_HOME / "usage.jsonl"
+        if path.is_file() and path.stat().st_size > MAX_LOG_BYTES:
+            path.replace(path.with_name("usage.jsonl.1"))
+        entry = {"time": int(time.time()), "tool": tool, "raw_chars": raw_chars, "returned_chars": returned_chars}
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(entry) + "\n")
+    except OSError as exc:
+        _stderr(f"usage log not written: {exc}")
+
+
+def _call_tool(name: str, args: dict[str, Any]) -> str:
+    _raw_chars.clear()
+    result = _dispatch_tool(name, args)
+    _log_usage(name, sum(_raw_chars) if _raw_chars else None, len(result))
+    return result
+
+
 def _render_result(program: str, command: str, code: int, stdout_text: str, stderr_text: str,
                    duration_ms: int, compressor: str, max_chars: int) -> str:
-    sections = [f"Command: {command}", f"Exit code: {code}", f"Duration: {duration_ms} ms", f"Output processing: {compressor}"]
+    # The command is already in the conversation, so it is not echoed back.
+    sections: list[str] = []
+    if code != 0:
+        sections.append(f"exit {code}")
+    if "fallback" in compressor or "failed open" in compressor:
+        sections.append(f"[{compressor}]")
     if stdout_text:
-        sections.extend(["", "STDOUT", stdout_text])
+        sections.append(stdout_text)
     if stderr_text:
-        sections.extend(["", "STDERR", stderr_text])
+        sections.extend(["STDERR", stderr_text])
     if not stdout_text and not stderr_text:
-        sections.extend(["", "(no output)"])
-    final, truncated = _truncate("\n".join(sections), max_chars)
-    if truncated:
-        final += "\n\nThe displayed output was truncated; the process itself completed with the exit code shown above."
-    return final
+        sections.append(f"(no output, exit {code})")
+    return _truncate("\n".join(sections), max_chars)[0]
 
 
 def _exec_program(program: str, args: list[str], cwd_arg: Any, timeout_arg: Any,
@@ -427,7 +523,8 @@ def _run_rtk(args: list[str], cwd_arg: Any = None, timeout: int = DEFAULT_TIMEOU
     cwd = _working_directory(cwd_arg)
     code, stdout_text, stderr_text, duration_ms = _run_process([rtk, *args], cwd, timeout)
     return _render_result(rtk, subprocess.list2cmdline([rtk, *args]) if os.name == "nt" else shlex.join([rtk, *args]),
-                          code, stdout_text, stderr_text, duration_ms, "RTK native CLI", DEFAULT_OUTPUT_CHARS)
+                          code, stdout_text, stderr_text, duration_ms, "RTK native CLI",
+                          READ_OUTPUT_CHARS if args[:1] == ["read"] else DEFAULT_OUTPUT_CHARS)
 
 
 
@@ -583,7 +680,18 @@ def _search_files(root: Path, show_hidden: bool, no_ignore: bool, globs: list[st
             yield candidate
 
 
-def _python_search(pattern: str, paths: list[str], extra: list[str], cwd_arg: Any) -> str:
+def _clip(line: str, start: int) -> str:
+    if len(line) <= SEARCH_LINE_CHARS:
+        return line
+    left = max(0, min(start - SEARCH_LINE_CHARS // 4, len(line) - SEARCH_LINE_CHARS))
+    right = left + SEARCH_LINE_CHARS
+    return ("…" if left else "") + line[left:right] + ("…" if right < len(line) else "")
+
+
+def _python_search(pattern: str, paths: list[str], extra: list[str], cwd_arg: Any,
+                   max_results: Any = None) -> str:
+    limit = _bounded_int(max_results, DEFAULT_SEARCH_RESULTS, 1, MAX_SEARCH_MATCHES)
+    matches = 0
     cwd = Path(_working_directory(cwd_arg))
     ignore_case = False
     fixed = False
@@ -629,7 +737,7 @@ def _python_search(pattern: str, paths: list[str], extra: list[str], cwd_arg: An
         files.extend(_search_files(root, show_hidden, no_ignore, globs))
 
     results: list[str] = []
-    searched = 0
+    shown = 0
     skipped_large = 0
     for file_path in sorted(set(p.resolve() for p in files), key=lambda p: str(p).casefold()):
         try:
@@ -641,35 +749,32 @@ def _python_search(pattern: str, paths: list[str], extra: list[str], cwd_arg: An
                 if b"\x00" in sample:
                     continue
                 stream.seek(0)
+                named = False
                 for line_number, raw_line in enumerate(stream, 1):
                     line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
-                    searched += 1
-                    if regex.search(line):
+                    found = regex.search(line)
+                    if not found:
+                        continue
+                    matches += 1
+                    if shown >= limit:
+                        continue
+                    if not named:
                         try:
-                            rel = file_path.relative_to(cwd).as_posix()
+                            results.append(file_path.relative_to(cwd).as_posix())
                         except ValueError:
-                            rel = str(file_path)
-                        results.append(f"{rel}:{line_number}:{line}")
-                        if len(results) >= MAX_SEARCH_MATCHES:
-                            break
+                            results.append(str(file_path))
+                        named = True
+                    results.append(f"  {line_number}: {_clip(line, found.start())}")
+                    shown += 1
         except (OSError, PermissionError):
             continue
-        if len(results) >= MAX_SEARCH_MATCHES:
-            break
 
-    if results:
-        body = "\n".join(results)
-        if len(results) >= MAX_SEARCH_MATCHES:
-            body += f"\n[Search result capped at {MAX_SEARCH_MATCHES} matches]"
-    else:
-        body = "No matches found."
-    summary = (
-        f"Search engine: Python fallback (ripgrep not available to the MCP server)\n"
-        f"Lines scanned: {searched}\nMatches: {len(results)}\n"
-        f"Large files skipped (> {MAX_SEARCH_FILE_BYTES // (1024 * 1024)} MiB): {skipped_large}\n\n"
-        f"{body}"
-    )
-    return summary
+    head = [f"Matches: {matches}" if matches else "No matches found."]
+    if matches > shown:
+        head.append(f"[{matches - shown} more not shown; narrow the pattern or raise max_results]")
+    if skipped_large:
+        head.append(f"[{skipped_large} files over {MAX_SEARCH_FILE_BYTES // (1024 * 1024)} MiB skipped]")
+    return _truncate("\n".join(head + results), DEFAULT_OUTPUT_CHARS)[0]
 
 def _desktop_validation_text(text: str) -> str:
     """Re-label RTK's generic Claude Code hook hint for this MCP-only host."""
@@ -684,7 +789,7 @@ def _desktop_validation_text(text: str) -> str:
             lines.append(line)
     return "\n".join(lines)
 
-def _call_tool(name: str, args: dict[str, Any]) -> str:
+def _dispatch_tool(name: str, args: dict[str, Any]) -> str:
     if name == "rtk_run":
         return _exec_program(
             args.get("program", ""), args.get("args", []), args.get("cwd"),
@@ -697,6 +802,9 @@ def _call_tool(name: str, args: dict[str, Any]) -> str:
         paths = args.get("paths", [])
         if not isinstance(paths, list) or not paths or any(not isinstance(x, str) for x in paths):
             raise ValueError("paths must be a non-empty array of strings")
+        if args.get("from") is not None or args.get("lines") is not None:
+            return _read_range(paths, args.get("cwd"), args.get("from"), args.get("lines"),
+                               bool(args.get("line_numbers")))
         command = ["read", "--level", args.get("level", "none")]
         if args.get("line_numbers"):
             command.append("--line-numbers")
@@ -717,7 +825,9 @@ def _call_tool(name: str, args: dict[str, Any]) -> str:
         # MCP with a reduced PATH, so fall back to Python's standard-library regex
         # search when rg.exe is unavailable to this process.
         if not shutil.which("rg.exe") and not shutil.which("rg"):
-            return _python_search(pattern, paths, extra, args.get("cwd"))
+            if args.get("max_results") is None:
+                return _python_search(pattern, paths, extra, args.get("cwd"))
+            return _python_search(pattern, paths, extra, args.get("cwd"), args["max_results"])
         return _run_rtk([engine, *extra, pattern, *paths], args.get("cwd"))
     if name in ("rtk_npm", "rtk_pnpm", "rtk_cargo"):
         command = name.removeprefix("rtk_")
@@ -832,7 +942,7 @@ def _handle(message: dict[str, Any]) -> dict[str, Any] | None:
     if method == "ping":
         return {"jsonrpc": "2.0", "id": request_id, "result": {}}
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": request_id, "result": {"tools": TOOLS}}
+        return {"jsonrpc": "2.0", "id": request_id, "result": {"tools": _listed_tools()}}
     if method == "tools/call":
         name = params.get("name")
         arguments = params.get("arguments") or {}

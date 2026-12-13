@@ -63,7 +63,7 @@ class BridgeTests(unittest.TestCase):
             "hello world",
         ])
         self.assertIn("'hello world'", result)
-        self.assertIn("Exit code: 0", result)
+        self.assertNotIn("exit ", result)
 
 
     def test_windows_executable_suffixes_use_native_rtk_adapter(self):
@@ -168,7 +168,7 @@ class BridgeTests(unittest.TestCase):
             (root / "node_modules").mkdir()
             (root / "node_modules" / "sample.py").write_text("rtk_desktop_mcp\n", encoding="utf-8")
             result = bridge._python_search("rtk_desktop_mcp", ["."], ["-i", "--glob", "*.py"], folder)
-        self.assertIn("src/sample.py:1:Rtk_Desktop_Mcp", result)
+        self.assertIn("src/sample.py\n  1: Rtk_Desktop_Mcp", result)
         self.assertNotIn("node_modules", result)
         self.assertIn("Matches: 1", result)
 
