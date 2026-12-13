@@ -188,8 +188,8 @@ Copy-RequiredFile (Join-Path $ProjectRoot 'Install.cmd') (Join-Path $BundleRoot 
 Copy-RequiredFile (Join-Path $ProjectRoot 'Uninstall.ps1') (Join-Path $BundleRoot 'Uninstall.ps1')
 @'
 Product: RTK Desktop Bridge All-in-One
-Bundle version: 1.2.1
-Bridge server version: 1.1.0
+Bundle version: 1.2.2
+Bridge server version: 1.2.2
 RTK CLI version: 0.49.0
 Python runtime: 3.14.11 x64 embeddable
 Architecture: Windows x64
@@ -206,7 +206,6 @@ if ($PipelineOutput -notmatch 'pipeline: ok') { throw "Pipeline validation did n
 
 $SmokeTest = Join-Path $ProjectRoot 'scripts\mcp-smoke-test.py'
 $BridgeScript = Join-Path $BridgeDir 'rtk_desktop_mcp.py'
-if (-not (Test-Path $BridgeScript -PathType Leaf)) { throw "Staged MCP bridge script not found: $BridgeScript" }
 & $PythonExe -S $SmokeTest --bridge $BridgeScript
 Assert-LastExitCode 'Embedded Python MCP handshake'
 

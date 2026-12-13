@@ -1,6 +1,11 @@
 [CmdletBinding()]
-param([switch]$NoLaunch)
+param(
+    [switch]$NoLaunch,
+    [switch]$EnableDiagnostics,
+    [switch]$DisableDiagnostics
+)
 $ErrorActionPreference = 'Stop'
+if ($EnableDiagnostics -and $DisableDiagnostics) { throw 'Use either -EnableDiagnostics or -DisableDiagnostics, not both.' }
 
 function ConvertTo-Hashtable($InputObject) {
     if ($null -eq $InputObject) { return $null }
@@ -139,20 +144,30 @@ if ($ConfigPath -ne $LegacyConfigPath -and (Test-Path $LegacyConfigPath)) {
     if ($LegacyConfig.mcpServers) {
         if (-not $Config.ContainsKey('mcpServers') -or $null -eq $Config.mcpServers) { $Config.mcpServers = @{} }
         foreach ($name in $LegacyConfig.mcpServers.Keys) {
+            if ($name -eq 'rtk-desktop') { continue }
             if (-not $Config.mcpServers.ContainsKey($name)) { $Config.mcpServers[$name] = $LegacyConfig.mcpServers[$name] }
         }
     }
 }
 if (-not $Config.ContainsKey('mcpServers') -or $null -eq $Config.mcpServers) { $Config.mcpServers = @{} }
+$DiagnosticsEnabled = $false
+if ($Config.mcpServers.ContainsKey('rtk-desktop')) {
+    $oldEnv = $Config.mcpServers['rtk-desktop'].env
+    if ($oldEnv -and $oldEnv.RTK_DESKTOP_DIAGNOSTICS -eq '1') { $DiagnosticsEnabled = $true }
+}
+if ($EnableDiagnostics) { $DiagnosticsEnabled = $true }
+if ($DisableDiagnostics) { $DiagnosticsEnabled = $false }
+$BridgeEnv = @{
+    RTK_BIN = $RtkPath
+    RTK_DESKTOP_HOME = $InstallDir
+    PYTHONUTF8 = '1'
+    RTK_CONFIG_DIR = (Join-Path $InstallDir 'config')
+}
+if ($DiagnosticsEnabled) { $BridgeEnv.RTK_DESKTOP_DIAGNOSTICS = '1' }
 $Config.mcpServers['rtk-desktop'] = @{
     command = $PythonPath
     args = @('-S', $BridgePath)
-    env = @{
-        RTK_BIN = $RtkPath
-        RTK_DESKTOP_HOME = $InstallDir
-        PYTHONUTF8 = '1'
-        RTK_CONFIG_DIR = (Join-Path $InstallDir 'config')
-    }
+    env = $BridgeEnv
 }
 $Json = $Config | ConvertTo-Json -Depth 100
 [System.IO.File]::WriteAllText($ConfigPath, $Json + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
@@ -162,8 +177,11 @@ Write-Host 'RTK Desktop Bridge All-in-One installed successfully.' -ForegroundCo
 Write-Host "RTK: $RtkVersionText"
 Write-Host "Python: $PythonVersionText (bundled)"
 Write-Host "Install directory: $InstallDir"
-Write-Host "Claude config: $ConfigPath"
+Write-Host "Active Claude config: $ConfigPath"
+Write-Host "Diagnostics: $(if ($DiagnosticsEnabled) { 'enabled' } else { 'disabled' })"
+Write-Host "Claude instructions: $(Join-Path $InstallDir 'config\CLAUDE_DESKTOP_INSTRUCTIONS.md')"
 Write-Host 'Restart Claude Desktop completely, then call rtk_status.' -ForegroundColor Yellow
+Write-Host 'To enable diagnostics on a later reinstall, run Install.cmd with -EnableDiagnostics (or Install.ps1 -EnableDiagnostics).' -ForegroundColor DarkGray
 
 if (-not $NoLaunch) {
     $running = Get-Process -Name 'Claude' -ErrorAction SilentlyContinue

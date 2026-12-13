@@ -96,3 +96,12 @@ The previously observed 44.26% reduction was an **offline `ctok` estimate for on
 - Python and Microsoft runtime files retain their respective upstream terms. See `THIRD_PARTY_NOTICES.md` and the `licenses/` folder.
 
 Review the exact upstream RTK Engine license before redistributing or using a release. The Engine license grants copying/modification/redistribution subject to BUSL-1.1 and contains a narrowly worded Additional Use Grant; obtain written clarification from RTK AI Labs if your planned distribution or use goes beyond that grant, particularly for commercial or hosted use.
+
+
+### Diagnostics and Git fidelity
+
+The installer accepts `-EnableDiagnostics` to expose diagnostic MCP tools. The setting is preserved on reinstall; use `-DisableDiagnostics` to turn it off. Diagnostics are disabled by default to keep the advertised tool list smaller.
+
+For correctness, `rtk_git` runs `diff`, `log`, `show`, `blame`, and `branch -a/--all` with native Git rather than RTK's compact formatter. This avoids known cases where compact summaries omitted diff hunks or remote branches. These commands therefore prioritize complete information over output compression. Git for Windows must be available on PATH for these operations.
+
+The installed Claude instruction file is at `%LOCALAPPDATA%\RTK\ClaudeDesktopBridge\config\CLAUDE_DESKTOP_INSTRUCTIONS.md`. The installer copies it there but does not silently edit Claude's personal instructions; paste its contents into Claude's instructions if you want the tool preference applied.

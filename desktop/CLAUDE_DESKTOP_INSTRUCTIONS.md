@@ -5,7 +5,7 @@ RTK Desktop Bridge is available through MCP. For local development and project o
 - File reading: `rtk_read` (for large files, search first, then pass `from` and `lines`)
 - Search: `rtk_search`
 - Directory tree: `rtk_tree`
-- Git: `rtk_git`
+- Git: `rtk_git` (full-fidelity native Git is used for `diff`, `log`, `show`, `blame`, and `branch -a/--all`)
 - npm / pnpm / Cargo: `rtk_run` with `npm`, `pnpm` or `cargo` as the program
 - General executable with an argument array: `rtk_run`
 - Shell pipelines, redirects, and command chaining: `rtk_shell`

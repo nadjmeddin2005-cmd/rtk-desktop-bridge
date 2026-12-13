@@ -77,11 +77,16 @@ index ad6ecdb..1b0cbae 100644
  /// Full pipeline behind the fail-open envelope. `None` = emit nothing.
  fn process(event: &Value) -> Option<(String, LoadedPipeline)> {
      if crate::core::user_env::var("RTK_DISABLED").as_deref() == Some("1") {
-@@ -879,6 +930,7 @@ fn process_shell(
+@@ -879,6 +930,12 @@ fn process_shell(
  
      let slug = format!("bash_{first_word}");
      let hint = tee::posthook_tee_hint(config, &raw_combined, &slug);
 +    let hint = hint.map(|h| with_elided_range(h, stdout, &filtered_stdout));
++    // A recall hint is useful only when it does not erase the compression gain.
++    // The upstream token estimate remains an additional guard below.
++    let hint = hint.filter(|h| {
++        filtered_stdout.len() + 1 + h.len() + filtered_stderr.len() < raw_combined.len()
++    });
      let composed_stdout = match hint {
          Some(h) => format!("{filtered_stdout}\n{h}"),
          None => filtered_stdout,

@@ -1,40 +1,29 @@
-# Validation report — RTK Desktop Bridge All-in-One 1.2.1
+# Validation report — RTK Desktop Bridge All-in-One 1.2.2
 
-## 1.2.1 CI failure analysis and fixes
+## Changes in this source package
 
-- Windows Python matrix failures were caused by a POSIX-specific test assumption: it asserted the single argument `hello world` must appear with single quotes in the rendered command. On Windows, `subprocess.list2cmdline` correctly displays Windows quoting, and the test should check the actual argv array instead. The test now mocks the process boundary and asserts `hello world` remains one argv element.
-- The upstream patch check failed because Git for Windows can convert checked-out `.patch` files to CRLF when `core.autocrlf` is enabled, while the pinned source archive contains LF source files. The CI and release build now normalize the patch into a UTF-8/LF temporary file and apply it with `core.autocrlf=false`. `.gitattributes` also preserves `.patch` and `.diff` as LF.
-- The source check now runs both `git apply --check` and `git apply` against the exact pinned source archive.
+- Product and MCP bridge version: 1.2.2.
+- RTK CLI remains pinned to 0.49.0; embedded Python remains pinned to 3.14.11 x64.
+- `rtk_git` routes `diff`, `log`, `show`, `blame`, and `branch -a/--all` through native Git to avoid the audited silent-loss cases in RTK's compact formatter.
+- Recall hints are emitted only when the hinted result is shorter than the original in characters; RTK's own token-estimate guard remains in place as a second check.
+- Installer supports `-EnableDiagnostics` / `-DisableDiagnostics`, preserves the existing preference on ordinary reinstall, skips the stale legacy `rtk-desktop` entry when merging MCP servers, and prints the active config path.
+- Installer command wrapper forwards command-line switches.
+- Build script defines the staged bridge path before running the MCP smoke test.
 
-## Checks completed for the 1.2.1 correction in this packaging environment
+## Checks completed in this environment
 
-- Bridge unit tests: **17/17 passed** with the corrected cross-platform argv test.
-- Patch applies successfully to the exact pinned RTK source archive after normalizing a CRLF copy of the patch back to LF (reproduces the Windows checkout condition).
-- RTK source archive SHA-256 remains unchanged and matches the pinned checksum.
-- Windows-hosted GitHub Actions must be rerun to verify the fixes in the actual target environment.
+- Python syntax compilation for the bridge, smoke test, and benchmark: PASS.
+- Bridge unit tests: 25 passed.
+- RTK upstream patch `git apply --check`: PASS.
+- MCP initialize, tools/list, and rtk_status protocol smoke test using a local RTK stub: PASS. This verifies the bridge protocol and status handling, not the real RTK executable.
+- Git fidelity routing exercised against a temporary Git repository: PASS.
 
-## Checks completed in the packaging environment
+## Checks not completed here
 
-- Bridge unit tests: **17/17 passed** (`python -m unittest discover -s desktop/tests -v`).
-- Python syntax compilation: **passed** for the Bridge, MCP smoke test, and benchmark utility.
-- RTK source archive SHA-256: **passed** against the pinned checksum.
-- RTK Cargo manifest version: **0.49.0**.
-- RTK Desktop posthook patch applicability: **passed** with `git apply --check` against the exact supplied source archive.
-- GitHub Actions YAML parse: **passed**.
-- Required packaging files: **present**.
-- Basic scan for personal absolute paths and Anthropic API-key prefixes in project text files: **passed**.
-- MCP protocol smoke harness: **passed with a fake RTK test double**; this checks MCP initialize, tool listing, server status parsing, and the Bridge process. It is **not** proof that a real Windows RTK binary was built in this environment.
+- The actual Windows x64 RTK executable was not rebuilt. This environment does not provide the required Windows MSVC/Rust build toolchain and `dumpbin.exe`. The existing pinned RTK source archive and patch are retained for the Windows build workflow.
+- PowerShell installer execution and a complete Windows All-in-One installation were not run here.
+- No real Claude API usage data was available. No claim of actual Claude token savings is made.
 
-## Checks that must run on GitHub's Windows runner
+## Release note
 
-- Compile the full RTK binary with Rust/MSVC and the `engine` feature.
-- Verify the `_desktop-posthook` command exists in the resulting binary.
-- Verify static MSVC CRT linkage with `dumpbin /dependents`. The build fails closed if dynamic CRT imports remain.
-- Download and SHA-256-verify the official Python 3.14.11 embeddable runtime.
-- Run the MCP smoke test against the actual built RTK binary and embedded Python.
-- Produce the end-user ZIP and checksum.
-- Test `Install.cmd` on a clean Windows x64 machine with Claude Desktop installed, but without Rust, Python, Cargo, Visual Studio, or C++ Build Tools.
-
-## Distribution gate
-
-The All-in-One binary workflow is blocked by default pending review of the RTK Engine BUSL-1.1 Additional Use Grant and the intended redistribution/downstream production use. Do not set `RTK_ENGINE_DISTRIBUTION_APPROVED=true` until the maintainer has confirmed the planned distribution is permitted, obtaining written clarification from RTK AI Labs where necessary.
+This ZIP is the **source/build package**, not the end-user Windows installer bundle. Run `scripts\build-bundle.ps1` on a supported Windows maintainer machine to produce `RTK-Desktop-Bridge-Setup-Windows-x64.zip`.

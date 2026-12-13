@@ -1,5 +1,16 @@
 # Changelog
 
+
+## 1.2.2 — Fidelity and installer reliability
+
+- Routes Git `diff`, `log`, `show`, `blame`, and `branch -a/--all` through native Git to avoid known RTK formatter information loss.
+- Recall hints are omitted unless the complete hinted output is shorter than the original output.
+- Adds opt-in `-EnableDiagnostics` and `-DisableDiagnostics`; the installer preserves the existing setting by default.
+- Ignores the stale legacy `rtk-desktop` entry when merging old MCP servers into the active Claude config.
+- Prints the active Claude config path and the installed Claude instructions path.
+- Fixes the build smoke-test path by defining the staged bridge script before invoking the test.
+- Bumps product and MCP bridge version to 1.2.2.
+
 ## Unreleased
 
 - `rtk_read` accepts `from`/`lines`.

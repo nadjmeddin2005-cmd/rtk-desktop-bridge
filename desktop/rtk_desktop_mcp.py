@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 SERVER_NAME = "rtk-claude-desktop"
-SERVER_VERSION = "1.1.0"
+SERVER_VERSION = "1.2.2"
 MAX_EVENT_BYTES = 64 * 1024 * 1024
 DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 900
@@ -447,7 +447,7 @@ def _render_result(program: str, command: str, code: int, stdout_text: str, stde
     sections: list[str] = []
     if code != 0:
         sections.append(f"exit {code}")
-    if "fallback" in compressor or "failed open" in compressor:
+    if "fallback" in compressor or "failed open" in compressor or "full-fidelity" in compressor:
         sections.append(f"[{compressor}]")
     if stdout_text:
         sections.append(stdout_text)
@@ -789,6 +789,28 @@ def _desktop_validation_text(text: str) -> str:
             lines.append(line)
     return "\n".join(lines)
 
+def _run_raw_git(git_args: list[str], cwd_arg: Any) -> str:
+    """Run fidelity-sensitive Git commands with Git itself, not RTK's lossy formatter."""
+    executable = shutil.which("git.exe") or shutil.which("git")
+    if not executable:
+        raise RuntimeError(
+            "This Git operation is routed through native Git to preserve complete output, "
+            "but git.exe was not found on Claude Desktop's PATH. Install Git for Windows "
+            "or add its cmd directory to PATH; RTK's compact formatter was deliberately "
+            "not used because it can omit diff hunks or remote branches."
+        )
+    cwd = _working_directory(cwd_arg)
+    code, stdout_text, stderr_text, duration_ms = _run_process(
+        [executable, *git_args], cwd, DEFAULT_TIMEOUT
+    )
+    return _render_result(
+        executable, subprocess.list2cmdline([executable, *git_args]), code,
+        stdout_text, stderr_text, duration_ms,
+        "native Git (full-fidelity output; RTK compaction bypassed)",
+        DEFAULT_OUTPUT_CHARS,
+    )
+
+
 def _dispatch_tool(name: str, args: dict[str, Any]) -> str:
     if name == "rtk_run":
         return _exec_program(
@@ -839,6 +861,14 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> str:
         git_args = args.get("args", [])
         if not isinstance(git_args, list) or any(not isinstance(x, str) for x in git_args):
             raise ValueError("args must be an array of strings")
+        # RTK's compact Git formatter has known silent-loss cases for these
+        # commands (omitted diff hunks, remote branches, shortened commit data).
+        # Preserve correctness by routing them through native Git.
+        verb = git_args[0].lower() if git_args else ""
+        branch_all = verb == "branch" and any(x in ("-a", "--all") for x in git_args[1:])
+        fidelity_sensitive = verb in {"diff", "log", "show", "blame"} or branch_all
+        if fidelity_sensitive:
+            return _run_raw_git(git_args, args.get("cwd"))
         return _run_rtk(["git", *git_args], args.get("cwd"))
     if name == "rtk_tree":
         tree_args = args.get("args", [])

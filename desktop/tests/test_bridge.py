@@ -85,6 +85,35 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(calls[0], ["C:/tools/rtk.exe", "git", "status"])
         self.assertEqual(calls[1], ["C:/tools/rtk.exe", "npm", "run", "build"])
 
+    def test_fidelity_sensitive_git_commands_bypass_rtk_compactor(self):
+        old_raw = bridge._run_raw_git
+        old_rtk = bridge._run_rtk
+        captured = {}
+        try:
+            bridge._run_raw_git = lambda args, cwd: captured.update({"args": args, "cwd": cwd}) or "raw git"
+            bridge._run_rtk = lambda *a, **k: (_ for _ in ()).throw(AssertionError("lossy RTK Git formatter must be bypassed"))
+            result = bridge._dispatch_tool("rtk_git", {"args": ["diff", "HEAD~1"], "cwd": "."})
+            self.assertEqual(result, "raw git")
+            self.assertEqual(captured["args"], ["diff", "HEAD~1"])
+            self.assertEqual(captured["cwd"], ".")
+            result = bridge._dispatch_tool("rtk_git", {"args": ["branch", "-a"], "cwd": "."})
+            self.assertEqual(result, "raw git")
+            self.assertEqual(captured["args"], ["branch", "-a"])
+        finally:
+            bridge._run_raw_git = old_raw
+            bridge._run_rtk = old_rtk
+
+    def test_safe_git_status_keeps_rtk_native_adapter(self):
+        old_rtk = bridge._run_rtk
+        captured = {}
+        try:
+            bridge._run_rtk = lambda args, cwd=None, timeout=bridge.DEFAULT_TIMEOUT: captured.update({"args": args, "cwd": cwd}) or "rtk status"
+            result = bridge._dispatch_tool("rtk_git", {"args": ["status", "--short"], "cwd": "."})
+        finally:
+            bridge._run_rtk = old_rtk
+        self.assertEqual(result, "rtk status")
+        self.assertEqual(captured["args"], ["git", "status", "--short"])
+
     def test_dedicated_npm_tool_routes_to_rtk_native_command(self):
         old_run = bridge._run_rtk
         captured = {}
