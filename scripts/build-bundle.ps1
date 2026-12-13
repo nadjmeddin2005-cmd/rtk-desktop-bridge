@@ -205,6 +205,8 @@ Assert-LastExitCode 'Bundled RTK pipeline validation'
 if ($PipelineOutput -notmatch 'pipeline: ok') { throw "Pipeline validation did not report success: $PipelineOutput" }
 
 $SmokeTest = Join-Path $ProjectRoot 'scripts\mcp-smoke-test.py'
+$BridgeScript = Join-Path $BridgeDir 'rtk_desktop_mcp.py'
+if (-not (Test-Path $BridgeScript -PathType Leaf)) { throw "Staged MCP bridge script not found: $BridgeScript" }
 & $PythonExe -S $SmokeTest --bridge $BridgeScript
 Assert-LastExitCode 'Embedded Python MCP handshake'
 
