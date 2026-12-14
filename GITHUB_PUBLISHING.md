@@ -1,4 +1,4 @@
-# GitHub publishing — RTK Desktop Bridge All-in-One 1.2.2
+# GitHub publishing — RTK Desktop Bridge All-in-One 1.3.0
 
 ## 1. Create the repository
 
@@ -12,7 +12,7 @@ From PowerShell opened in the extracted project root:
 git init
 git add .
 git status
-git commit -m "Prepare RTK Desktop Bridge All-in-One 1.2.2"
+git commit -m "Prepare RTK Desktop Bridge All-in-One 1.3.0"
 git branch -M main
 git remote add origin https://github.com/YOUR-USERNAME/rtk-desktop-bridge.git
 git push -u origin main
@@ -64,8 +64,8 @@ The end user extracts the ZIP and double-clicks `Install.cmd`. The installer cop
 Only after the clean-machine test succeeds, and only while the distribution approval variable remains correctly set, create and push the version tag:
 
 ```powershell
-git tag -a v1.2.2 -m "RTK Desktop Bridge All-in-One 1.2.2"
-git push origin v1.2.2
+git tag -a v1.3.0 -m "RTK Desktop Bridge All-in-One 1.3.0"
+git push origin v1.3.0
 ```
 
 The workflow builds the same package and attaches the ZIP and SHA-256 file to the GitHub Release.

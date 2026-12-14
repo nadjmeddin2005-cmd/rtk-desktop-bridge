@@ -1,3 +1,4 @@
+import json
 import re
 import sys
 import tempfile
@@ -73,6 +74,80 @@ class ToolListAndSearchTests(unittest.TestCase):
         log = (self.home / "usage.jsonl").read_text(encoding="utf-8")
         self.assertIn('"tool": "rtk_read"', log)
         self.assertNotIn("secret", log)
+
+
+class FailClosedAndStatsTests(unittest.TestCase):
+    """Safeguards borrowed from the Caveman Engine: size gate and accounting."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        patcher = mock.patch.object(bridge, "RTK_HOME", self.home)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_token_estimate_counts_bytes_not_characters(self):
+        self.assertEqual(bridge._estimated_tokens(""), 0)
+        self.assertEqual(bridge._estimated_tokens("abcd"), 1)
+        self.assertEqual(bridge._estimated_tokens("\u00e9" * 8), 4)
+
+    def test_equal_or_larger_compressed_output_is_rejected(self):
+        original = "short output\n"
+        self.assertEqual(bridge._keep_smaller(original, "", original, ""), (original, ""))
+        bigger = original + "annotation line\n" * 40
+        self.assertEqual(bridge._keep_smaller(original, "", bigger, ""), (original, ""))
+
+    def test_smaller_compressed_output_is_kept(self):
+        original = "row\n" * 200
+        compact = "row\n" * 5 + "... 195 rows ...\n"
+        self.assertEqual(bridge._keep_smaller(original, "", compact, ""), (compact, ""))
+
+    def test_command_keeps_original_when_posthook_output_is_larger(self):
+        original = "line\n" * 50
+        grown = original + "annotation\n" * 300
+        with mock.patch.object(bridge, "_find_rtk", return_value=None), \
+             mock.patch.object(bridge, "_run_process", return_value=(0, original, "", 1)), \
+             mock.patch.object(bridge, "_rtk_posthook", return_value=(grown, "", "RTK")):
+            out = bridge._call_tool(
+                "rtk_run", {"program": "customtool", "args": [], "cwd": str(self.home),
+                            "max_output_chars": 100000})
+        self.assertEqual(out, original)
+
+    def test_empty_compressed_output_is_rejected(self):
+        original = "real output\n" * 20
+        self.assertEqual(bridge._keep_smaller(original, "", "", ""), (original, ""))
+
+    def test_fallback_normalizer_keeps_lines_with_double_carriage_return(self):
+        out = bridge._fallback_normalize("line 1\r\r\nline 2\r\r\n")
+        self.assertEqual(out, "line 1\nline 2")
+
+    def test_stats_reports_inferred_totals(self):
+        (self.home / "usage.jsonl").write_text(
+            '{"time": 1, "tool": "rtk_read", "raw_chars": 10, "returned_chars": 10, '
+            '"tokens_before": 100, "tokens_after": 40, "basis": "inferred"}\n'
+            '{"time": 2, "tool": "rtk_run", "raw_chars": 5, "returned_chars": 5, '
+            '"tokens_before": null, "tokens_after": 3, "basis": "inferred"}\n',
+            encoding="utf-8",
+        )
+        out = bridge._call_tool("rtk_stats", {})
+        self.assertIn("Calls logged: 2", out)
+        self.assertIn("Calls with a before/after estimate: 1", out)
+        self.assertIn("Estimated tokens before: 100", out)
+        self.assertIn("Estimated reduction: 60.00%", out)
+        self.assertIn("inferred", out)
+
+    def test_stats_without_log_says_so(self):
+        out = bridge._call_tool("rtk_stats", {})
+        self.assertIn("No usage log yet", out)
+
+    def test_usage_log_records_inferred_token_fields(self):
+        (self.home / "a.txt").write_text("x\n", encoding="utf-8")
+        with mock.patch.dict(bridge.os.environ, {"RTK_DESKTOP_LOG": "1"}):
+            bridge._call_tool("rtk_read", {"paths": ["a.txt"], "cwd": str(self.home), "from": 1})
+        entry = json.loads((self.home / "usage.jsonl").read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual(entry["basis"], "inferred")
+        self.assertIn("tokens_after", entry)
 
 
 if __name__ == "__main__":

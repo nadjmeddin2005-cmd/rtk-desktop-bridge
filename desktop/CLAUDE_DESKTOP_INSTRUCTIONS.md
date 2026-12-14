@@ -10,7 +10,8 @@ RTK Desktop Bridge is available through MCP. For local development and project o
 - General executable with an argument array: `rtk_run`
 - Shell pipelines, redirects, and command chaining: `rtk_shell`
 
-Call `rtk_status` when diagnosing the bridge. Set `cwd` explicitly for project-specific operations; otherwise the bridge defaults to the user's home directory.
+Call `rtk_status` when diagnosing the bridge, and `rtk_stats` to read local usage totals. Token figures from `rtk_stats` are inferred local estimates, not provider billing.
+ Set `cwd` explicitly for project-specific operations; otherwise the bridge defaults to the user's home directory.
 
 Do not claim that RTK intercepts every native Claude Desktop tool. This is an MCP tool integration, not a global Claude Desktop hook. If an RTK operation fails or is unavailable, explain why before using a native alternative.
 

@@ -188,8 +188,8 @@ Copy-RequiredFile (Join-Path $ProjectRoot 'Install.cmd') (Join-Path $BundleRoot 
 Copy-RequiredFile (Join-Path $ProjectRoot 'Uninstall.ps1') (Join-Path $BundleRoot 'Uninstall.ps1')
 @'
 Product: RTK Desktop Bridge All-in-One
-Bundle version: 1.2.2
-Bridge server version: 1.2.2
+Bundle version: 1.3.0
+Bridge server version: 1.3.0
 RTK CLI version: 0.49.0
 Python runtime: 3.14.11 x64 embeddable
 Architecture: Windows x64

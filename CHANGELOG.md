@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0 — Fail-closed size gate and token accounting
+
+- Compression is now fail-closed: the RTK posthook result is used only when it lowers the estimated token count. Equal or larger results return the original output unchanged, so a transform can never cost tokens.
+- Adds `rtk_stats`, which reports calls and estimated tokens before/after from `usage.jsonl`.
+- `usage.jsonl` now records `tokens_before`, `tokens_after` and `basis: "inferred"` next to the character sizes. No content is logged.
+- Token figures use the local `(UTF-8 bytes + 3) / 4` estimate and are labeled inferred; they are not provider billing.
+- Fixes the local fallback normalizer: Windows output with `\r\r\n` endings no longer collapses to an empty result.
+- The size gate now also rejects a transform that erases all content, even when the empty result is smaller.
+
 
 ## 1.2.2 — Fidelity and installer reliability
 

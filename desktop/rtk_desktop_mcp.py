@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 SERVER_NAME = "rtk-claude-desktop"
-SERVER_VERSION = "1.2.2"
+SERVER_VERSION = "1.3.0"
 MAX_EVENT_BYTES = 64 * 1024 * 1024
 DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 900
@@ -31,6 +31,8 @@ SEARCH_LINE_CHARS = 200
 # the posthook test is a diagnostic. RTK_DESKTOP_DIAGNOSTICS=1 lists them all.
 UNLISTED_TOOLS = {"rtk_npm", "rtk_pnpm", "rtk_cargo", "rtk_posthook_test"}
 _raw_chars: list[int] = []
+# Per-call accounting. Token figures are inferred estimates, never provider billing.
+_call_stats: dict[str, int | None] = {"raw_chars": 0, "tokens_before": None, "tokens_after": None}
 MAX_OUTPUT_CHARS = 1_000_000
 ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
 
@@ -193,6 +195,15 @@ TOOLS = [
         },
     },
     {
+        "name": "rtk_stats",
+        "description": (
+            "Report local usage totals from usage.jsonl: calls, estimated tokens before "
+            "and after RTK compression, and the reduction. All token figures are "
+            "inferred estimates, not provider billing."
+        ),
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
         "name": "rtk_status",
         "description": "Show the configured RTK executable/version and validate the isolated Claude Desktop compression pipeline.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -239,6 +250,41 @@ def _bounded_int(value: Any, default: int, minimum: int, maximum: int) -> int:
     except (TypeError, ValueError):
         number = default
     return max(minimum, min(maximum, number))
+
+
+def _estimated_tokens(text: str) -> int:
+    """Offline token estimate: (UTF-8 bytes + 3) // 4.
+
+    The same rough rule the Caveman Engine uses for line budgeting. It is a local
+    estimate, not a provider count, and every report that uses it says so.
+    """
+    return (len(text.encode("utf-8", "replace")) + 3) // 4
+
+
+def _record_tokens(before: int | None, after: int | None) -> None:
+    _call_stats["tokens_before"] = before
+    _call_stats["tokens_after"] = after
+
+
+def _keep_smaller(original_stdout: str, original_stderr: str,
+                  new_stdout: str, new_stderr: str) -> tuple[str, str]:
+    """Accept compression only when it lowers the estimated token count.
+
+    Borrowed from the Caveman Engine's fail-closed rule: a lossy result is
+    emitted only when it is smaller. Equal or larger results return the original
+    bytes unchanged, so a transform can never cost the reader tokens.
+    """
+    before = _estimated_tokens(original_stdout + original_stderr)
+    after = _estimated_tokens(new_stdout + new_stderr)
+    # A transform that erases all content is never an acceptable result.
+    if not (new_stdout + new_stderr).strip() and (original_stdout + original_stderr).strip():
+        _record_tokens(before, before)
+        return original_stdout, original_stderr
+    if after >= before:
+        _record_tokens(before, before)
+        return original_stdout, original_stderr
+    _record_tokens(before, after)
+    return new_stdout, new_stderr
 
 
 def _decode(data: bytes) -> str:
@@ -317,8 +363,10 @@ def _fallback_normalize(text: str) -> str:
     """Conservative safety net only when the RTK posthook adapter is unavailable."""
     text = ANSI_RE.sub("", text)
     # Terminal progress redraws use carriage returns; retain the final rendered line.
+    # Strip trailing CRs first: CRLF output read through a text stream can leave
+    # "\r\r\n", whose split("\r") tail is empty and would blank every line.
     if "\r" in text:
-        text = "\n".join(segment.split("\r")[-1] for segment in text.split("\n"))
+        text = "\n".join(segment.rstrip("\r").split("\r")[-1] for segment in text.split("\n"))
     output: list[str] = []
     previous: str | None = None
     blank = False
@@ -419,7 +467,8 @@ def _listed_tools() -> list[dict[str, Any]]:
     return [tool for tool in TOOLS if tool["name"] not in UNLISTED_TOOLS]
 
 
-def _log_usage(tool: str, raw_chars: int | None, returned_chars: int) -> None:
+def _log_usage(tool: str, raw_chars: int | None, returned_chars: int,
+               tokens_before: int | None = None, tokens_after: int | None = None) -> None:
     """Sizes only: no commands, paths or content. RTK_DESKTOP_LOG=0 turns it off."""
     if os.environ.get("RTK_DESKTOP_LOG") == "0":
         return
@@ -427,7 +476,15 @@ def _log_usage(tool: str, raw_chars: int | None, returned_chars: int) -> None:
         path = RTK_HOME / "usage.jsonl"
         if path.is_file() and path.stat().st_size > MAX_LOG_BYTES:
             path.replace(path.with_name("usage.jsonl.1"))
-        entry = {"time": int(time.time()), "tool": tool, "raw_chars": raw_chars, "returned_chars": returned_chars}
+        entry = {
+            "time": int(time.time()),
+            "tool": tool,
+            "raw_chars": raw_chars,
+            "returned_chars": returned_chars,
+            "tokens_before": tokens_before,
+            "tokens_after": tokens_after,
+            "basis": "inferred",
+        }
         with path.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(entry) + "\n")
     except OSError as exc:
@@ -436,8 +493,18 @@ def _log_usage(tool: str, raw_chars: int | None, returned_chars: int) -> None:
 
 def _call_tool(name: str, args: dict[str, Any]) -> str:
     _raw_chars.clear()
+    _call_stats.update({"raw_chars": 0, "tokens_before": None, "tokens_after": None})
     result = _dispatch_tool(name, args)
-    _log_usage(name, sum(_raw_chars) if _raw_chars else None, len(result))
+    # Log what the model actually received, after truncation, not an intermediate
+    # compression step.
+    _call_stats["tokens_after"] = _estimated_tokens(result)
+    _log_usage(
+        name,
+        sum(_raw_chars) if _raw_chars else None,
+        len(result),
+        _call_stats["tokens_before"],
+        _call_stats["tokens_after"],
+    )
     return result
 
 
@@ -481,7 +548,10 @@ def _exec_program(program: str, args: list[str], cwd_arg: Any, timeout_arg: Any,
     if used_rtk:
         compressor = f"RTK native `{mapped}` CLI adapter (command-specific filtering where supported)"
     else:
-        stdout_text, stderr_text, compressor = _rtk_posthook(command_display, stdout_text, stderr_text, code, duration_ms)
+        raw_stdout, raw_stderr = stdout_text, stderr_text
+        new_stdout, new_stderr, compressor = _rtk_posthook(
+            command_display, raw_stdout, raw_stderr, code, duration_ms)
+        stdout_text, stderr_text = _keep_smaller(raw_stdout, raw_stderr, new_stdout, new_stderr)
     return _render_result(program, command_display, code, stdout_text, stderr_text, duration_ms, compressor, max_chars)
 
 
@@ -512,7 +582,10 @@ def _exec_shell(command: str, cwd_arg: Any, shell_arg: Any, timeout_arg: Any, ma
         raise ValueError("shell must be auto, powershell, cmd, or bash")
 
     code, stdout_text, stderr_text, duration_ms = _run_process(argv, cwd, timeout)
-    stdout_text, stderr_text, compressor = _rtk_posthook(command, stdout_text, stderr_text, code, duration_ms)
+    raw_stdout, raw_stderr = stdout_text, stderr_text
+    new_stdout, new_stderr, compressor = _rtk_posthook(
+        command, raw_stdout, raw_stderr, code, duration_ms)
+    stdout_text, stderr_text = _keep_smaller(raw_stdout, raw_stderr, new_stdout, new_stderr)
     return _render_result(argv[0], command, code, stdout_text, stderr_text, duration_ms, compressor, max_chars)
 
 
@@ -811,6 +884,55 @@ def _run_raw_git(git_args: list[str], cwd_arg: Any) -> str:
     )
 
 
+def _stats_text() -> str:
+    """Summarize the local usage log. Sizes and inferred token estimates only."""
+    current = RTK_HOME / "usage.jsonl"
+    entries: list[dict[str, Any]] = []
+    for path in (current.with_name("usage.jsonl.1"), current):
+        if not path.is_file():
+            continue
+        try:
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(record, dict):
+                    entries.append(record)
+        except OSError as exc:
+            _stderr(f"usage log not readable: {exc}")
+    if not entries:
+        return (
+            "No usage log yet.\n"
+            f"Expected file: {current}\n"
+            "The log is written after the first tool call unless RTK_DESKTOP_LOG=0."
+        )
+    paired = [e for e in entries
+              if isinstance(e.get("tokens_before"), int) and isinstance(e.get("tokens_after"), int)]
+    before = sum(e["tokens_before"] for e in paired)
+    after = sum(e["tokens_after"] for e in paired)
+    counts: dict[str, int] = {}
+    for entry in entries:
+        tool = entry.get("tool")
+        if isinstance(tool, str):
+            counts[tool] = counts.get(tool, 0) + 1
+    top = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:5]
+    if paired and before:
+        reduction = f"{100.0 * (before - after) / before:.2f}%"
+    else:
+        reduction = "not measured (no call recorded both sides)"
+    return "\n".join([
+        f"Usage log: {current}",
+        f"Calls logged: {len(entries)}",
+        f"Calls with a before/after estimate: {len(paired)}",
+        f"Estimated tokens before: {before}",
+        f"Estimated tokens after: {after}",
+        f"Estimated reduction: {reduction}",
+        "Basis: inferred — (UTF-8 bytes + 3) / 4 local estimate, not provider billing",
+        "Top tools: " + ", ".join(f"{name} {count}" for name, count in top),
+    ])
+
+
 def _dispatch_tool(name: str, args: dict[str, Any]) -> str:
     if name == "rtk_run":
         return _exec_program(
@@ -910,6 +1032,8 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> str:
             result.extend(["", "STDERR", transformed_stderr])
         result.extend(["", "Transformed output preview:", transformed[:1200]])
         return "\n".join(result)
+    if name == "rtk_stats":
+        return _stats_text()
     if name == "rtk_status":
         rtk = _find_rtk()
         if not rtk:
