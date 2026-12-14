@@ -122,20 +122,55 @@ class FailClosedAndStatsTests(unittest.TestCase):
         out = bridge._fallback_normalize("line 1\r\r\nline 2\r\r\n")
         self.assertEqual(out, "line 1\nline 2")
 
-    def test_stats_reports_inferred_totals(self):
+    def test_stats_counts_call_cost_and_recall(self):
         (self.home / "usage.jsonl").write_text(
-            '{"time": 1, "tool": "rtk_read", "raw_chars": 10, "returned_chars": 10, '
-            '"tokens_before": 100, "tokens_after": 40, "basis": "inferred"}\n'
-            '{"time": 2, "tool": "rtk_run", "raw_chars": 5, "returned_chars": 5, '
-            '"tokens_before": null, "tokens_after": 3, "basis": "inferred"}\n',
+            '{"time": 1, "tool": "rtk_shell", "raw_chars": 400, "returned_chars": 160, '
+            '"tokens_before": 100, "tokens_after": 40, "tokens_call": 10, "tokens_recall": 0, '
+            '"omitted_chars": 0, "kind": "work", "measured_by": "posthook", "basis": "inferred"}\n'
+            '{"time": 2, "tool": "rtk_read", "raw_chars": 200, "returned_chars": 200, '
+            '"tokens_before": null, "tokens_after": 50, "tokens_call": 5, "tokens_recall": 50, '
+            '"omitted_chars": 0, "kind": "recall", "measured_by": "direct", "basis": "inferred"}\n',
             encoding="utf-8",
         )
         out = bridge._call_tool("rtk_stats", {})
-        self.assertIn("Calls logged: 2", out)
-        self.assertIn("Calls with a before/after estimate: 1", out)
-        self.assertIn("Estimated tokens before: 100", out)
-        self.assertIn("Estimated reduction: 60.00%", out)
+        self.assertIn("Calls logged: 2 (work 1, recall 1)", out)
+        self.assertIn("Measured calls (bridge saw both sides): 1", out)
+        self.assertIn("Compression saving: 60 (60.00%)", out)
+        self.assertIn("Tool-call arguments (all calls): 15", out)
+        self.assertIn("Recall reads (re-reading omitted output): 50", out)
+        self.assertIn("Net saving after overhead: -5 (-5.00%)", out)
         self.assertIn("inferred", out)
+
+    def test_call_cost_is_logged_for_every_call(self):
+        (self.home / "a.txt").write_text("x\n", encoding="utf-8")
+        with mock.patch.dict(bridge.os.environ, {"RTK_DESKTOP_LOG": "1"}):
+            bridge._call_tool("rtk_read", {"paths": ["a.txt"], "cwd": str(self.home), "from": 1})
+        entry = json.loads((self.home / "usage.jsonl").read_text(encoding="utf-8").splitlines()[0])
+        self.assertGreater(entry["tokens_call"], 0)
+        self.assertEqual(entry["kind"], "work")
+        self.assertEqual(entry["measured_by"], "direct")
+
+    def test_reading_omitted_output_back_is_logged_as_recall(self):
+        recall = self.home / "recall"
+        recall.mkdir()
+        (recall / "abc.txt").write_text("".join(f"row {i}\n" for i in range(50)), encoding="utf-8")
+        with mock.patch.dict(bridge.os.environ, {"RTK_DESKTOP_LOG": "1"}):
+            bridge._call_tool("rtk_read", {"paths": [str(recall / "abc.txt")], "from": 1, "lines": 50})
+        entry = json.loads((self.home / "usage.jsonl").read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual(entry["kind"], "recall")
+        self.assertGreater(entry["tokens_recall"], 0)
+        self.assertIsNone(entry["tokens_before"])
+
+    def test_truncation_records_omitted_characters(self):
+        text = "".join(f"row {i}\n" for i in range(2000))
+        bridge._call_stats["omitted_chars"] = 0
+        bridge._truncate(text, 1000)
+        self.assertGreater(bridge._call_stats["omitted_chars"], 0)
+
+    def test_posthook_test_is_listed(self):
+        with mock.patch.dict(bridge.os.environ, {"RTK_DESKTOP_DIAGNOSTICS": ""}):
+            names = {t["name"] for t in bridge._listed_tools()}
+        self.assertIn("rtk_posthook_test", names)
 
     def test_stats_without_log_says_so(self):
         out = bridge._call_tool("rtk_stats", {})

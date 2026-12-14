@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 SERVER_NAME = "rtk-claude-desktop"
-SERVER_VERSION = "1.3.0"
+SERVER_VERSION = "1.3.1"
 MAX_EVENT_BYTES = 64 * 1024 * 1024
 DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 900
@@ -27,12 +27,20 @@ MAX_SAVED_OUTPUTS = 50
 MAX_LOG_BYTES = 1024 * 1024
 DEFAULT_SEARCH_RESULTS = 50
 SEARCH_LINE_CHARS = 200
-# Still callable, but not advertised: npm/pnpm/cargo are covered by rtk_run, and
-# the posthook test is a diagnostic. RTK_DESKTOP_DIAGNOSTICS=1 lists them all.
-UNLISTED_TOOLS = {"rtk_npm", "rtk_pnpm", "rtk_cargo", "rtk_posthook_test"}
+# Still callable, but not advertised: npm/pnpm/cargo are covered by rtk_run.
+# RTK_DESKTOP_DIAGNOSTICS=1 lists them too. rtk_posthook_test stays listed because
+# the savings check in the README asks Claude to call it.
+UNLISTED_TOOLS = {"rtk_npm", "rtk_pnpm", "rtk_cargo"}
 _raw_chars: list[int] = []
+_raw_tokens: list[int] = []
 # Per-call accounting. Token figures are inferred estimates, never provider billing.
-_call_stats: dict[str, int | None] = {"raw_chars": 0, "tokens_before": None, "tokens_after": None}
+# tokens_call: the arguments the model wrote. tokens_recall: tokens spent reading
+# omitted output back. measured_by: which path produced the result.
+_call_stats: dict[str, Any] = {
+    "raw_chars": 0, "tokens_before": None, "tokens_after": None,
+    "tokens_call": 0, "tokens_recall": 0, "omitted_chars": 0,
+    "kind": "work", "measured_by": "direct",
+}
 MAX_OUTPUT_CHARS = 1_000_000
 ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
 
@@ -198,8 +206,9 @@ TOOLS = [
         "name": "rtk_stats",
         "description": (
             "Report local usage totals from usage.jsonl: calls, estimated tokens before "
-            "and after RTK compression, and the reduction. All token figures are "
-            "inferred estimates, not provider billing."
+            "and after RTK compression, the tokens spent on tool-call arguments, the "
+            "tokens spent reading omitted output back, and the net saving. All token "
+            "figures are inferred estimates, not provider billing."
         ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
@@ -274,6 +283,7 @@ def _keep_smaller(original_stdout: str, original_stderr: str,
     emitted only when it is smaller. Equal or larger results return the original
     bytes unchanged, so a transform can never cost the reader tokens.
     """
+    _call_stats["measured_by"] = "posthook"
     before = _estimated_tokens(original_stdout + original_stderr)
     after = _estimated_tokens(new_stdout + new_stderr)
     # A transform that erases all content is never an acceptable result.
@@ -336,6 +346,9 @@ def _truncate(text: str, limit: int) -> tuple[str, bool]:
     where = f"lines {first}-{last}" if last >= first and head.endswith("\n") else "middle of a long line"
     marker = (f"\n[truncated: {where} omitted. Full output: {path} "
               "(rtk_read with from/lines, or rtk_search)]\n")
+    # Remember how much text the model did not receive, so the log can show it.
+    _call_stats["omitted_chars"] = int(_call_stats.get("omitted_chars") or 0) + (
+        len(text) - len(head) - len(tail))
     return head + marker + tail, True
 
 
@@ -448,6 +461,7 @@ def _run_process(argv: list[str], cwd: str, timeout: int) -> tuple[int, str, str
         duration_ms = int((time.monotonic() - start) * 1000)
         stdout_text, stderr_text = _decode(completed.stdout), _decode(completed.stderr)
         _raw_chars.append(len(stdout_text) + len(stderr_text))
+        _raw_tokens.append(_estimated_tokens(stdout_text + stderr_text))
         return completed.returncode, stdout_text, stderr_text, duration_ms
     except subprocess.TimeoutExpired as exc:
         duration_ms = int((time.monotonic() - start) * 1000)
@@ -468,7 +482,9 @@ def _listed_tools() -> list[dict[str, Any]]:
 
 
 def _log_usage(tool: str, raw_chars: int | None, returned_chars: int,
-               tokens_before: int | None = None, tokens_after: int | None = None) -> None:
+               tokens_before: int | None = None, tokens_after: int | None = None,
+               tokens_call: int = 0, tokens_recall: int = 0, omitted_chars: int = 0,
+               kind: str = "work", measured_by: str = "direct") -> None:
     """Sizes only: no commands, paths or content. RTK_DESKTOP_LOG=0 turns it off."""
     if os.environ.get("RTK_DESKTOP_LOG") == "0":
         return
@@ -483,6 +499,11 @@ def _log_usage(tool: str, raw_chars: int | None, returned_chars: int,
             "returned_chars": returned_chars,
             "tokens_before": tokens_before,
             "tokens_after": tokens_after,
+            "tokens_call": tokens_call,
+            "tokens_recall": tokens_recall,
+            "omitted_chars": omitted_chars,
+            "kind": kind,
+            "measured_by": measured_by,
             "basis": "inferred",
         }
         with path.open("a", encoding="utf-8") as stream:
@@ -493,17 +514,43 @@ def _log_usage(tool: str, raw_chars: int | None, returned_chars: int,
 
 def _call_tool(name: str, args: dict[str, Any]) -> str:
     _raw_chars.clear()
-    _call_stats.update({"raw_chars": 0, "tokens_before": None, "tokens_after": None})
+    _raw_tokens.clear()
+    _call_stats.update({
+        "raw_chars": 0, "tokens_before": None, "tokens_after": None,
+        "tokens_call": 0, "tokens_recall": 0, "omitted_chars": 0,
+        "kind": "work", "measured_by": "direct",
+    })
+    # The model pays for the arguments it writes, so count them as a cost.
+    _call_stats["tokens_call"] = _estimated_tokens(
+        json.dumps({"name": name, "arguments": args}, ensure_ascii=False, sort_keys=True))
     result = _dispatch_tool(name, args)
     # Log what the model actually received, after truncation, not an intermediate
     # compression step.
-    _call_stats["tokens_after"] = _estimated_tokens(result)
+    after = _estimated_tokens(result)
+    _call_stats["tokens_after"] = after
+    if _call_stats["kind"] == "recall":
+        # Reading omitted output back is a cost, never a saving.
+        _call_stats["tokens_recall"] = after
+    elif _call_stats["tokens_before"] is None:
+        if _call_stats["measured_by"] == "native-adapter":
+            # RTK compressed inside its own process; the raw size is not visible here.
+            pass
+        elif _raw_tokens:
+            _call_stats["tokens_before"] = sum(_raw_tokens)
+        else:
+            # No compression was attempted, so both sides are equal by definition.
+            _call_stats["tokens_before"] = after
     _log_usage(
         name,
         sum(_raw_chars) if _raw_chars else None,
         len(result),
         _call_stats["tokens_before"],
-        _call_stats["tokens_after"],
+        after,
+        int(_call_stats["tokens_call"] or 0),
+        int(_call_stats["tokens_recall"] or 0),
+        int(_call_stats["omitted_chars"] or 0),
+        str(_call_stats["kind"]),
+        str(_call_stats["measured_by"]),
     )
     return result
 
@@ -546,6 +593,7 @@ def _exec_program(program: str, args: list[str], cwd_arg: Any, timeout_arg: Any,
     command_display = subprocess.list2cmdline([program, *args]) if os.name == "nt" else shlex.join([program, *args])
     code, stdout_text, stderr_text, duration_ms = _run_process(argv, cwd, timeout)
     if used_rtk:
+        _call_stats["measured_by"] = "native-adapter"
         compressor = f"RTK native `{mapped}` CLI adapter (command-specific filtering where supported)"
     else:
         raw_stdout, raw_stderr = stdout_text, stderr_text
@@ -594,6 +642,7 @@ def _run_rtk(args: list[str], cwd_arg: Any = None, timeout: int = DEFAULT_TIMEOU
     if not rtk:
         raise RuntimeError("RTK executable not found. Set RTK_BIN or run install.ps1 with -RtkPath.")
     cwd = _working_directory(cwd_arg)
+    _call_stats["measured_by"] = "native-adapter"
     code, stdout_text, stderr_text, duration_ms = _run_process([rtk, *args], cwd, timeout)
     return _render_result(rtk, subprocess.list2cmdline([rtk, *args]) if os.name == "nt" else shlex.join([rtk, *args]),
                           code, stdout_text, stderr_text, duration_ms, "RTK native CLI",
@@ -873,6 +922,7 @@ def _run_raw_git(git_args: list[str], cwd_arg: Any) -> str:
             "not used because it can omit diff hunks or remote branches."
         )
     cwd = _working_directory(cwd_arg)
+    _call_stats["measured_by"] = "native-git"
     code, stdout_text, stderr_text, duration_ms = _run_process(
         [executable, *git_args], cwd, DEFAULT_TIMEOUT
     )
@@ -884,9 +934,7 @@ def _run_raw_git(git_args: list[str], cwd_arg: Any) -> str:
     )
 
 
-def _stats_text() -> str:
-    """Summarize the local usage log. Sizes and inferred token estimates only."""
-    current = RTK_HOME / "usage.jsonl"
+def _usage_entries(current: Path) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     for path in (current.with_name("usage.jsonl.1"), current):
         if not path.is_file():
@@ -901,36 +949,92 @@ def _stats_text() -> str:
                     entries.append(record)
         except OSError as exc:
             _stderr(f"usage log not readable: {exc}")
+    return entries
+
+
+def _stats_text() -> str:
+    """Summarize the local usage log. Sizes and inferred token estimates only.
+
+    Every cost is counted: the returned output, the arguments the model wrote,
+    and the reads that fetch omitted output back. A saving is reported only for
+    calls where the bridge saw both sides.
+    """
+    current = RTK_HOME / "usage.jsonl"
+    entries = _usage_entries(current)
     if not entries:
         return (
             "No usage log yet.\n"
             f"Expected file: {current}\n"
             "The log is written after the first tool call unless RTK_DESKTOP_LOG=0."
         )
-    paired = [e for e in entries
-              if isinstance(e.get("tokens_before"), int) and isinstance(e.get("tokens_after"), int)]
-    before = sum(e["tokens_before"] for e in paired)
-    after = sum(e["tokens_after"] for e in paired)
+
+    def number(entry: dict[str, Any], key: str) -> int:
+        value = entry.get(key)
+        return value if isinstance(value, int) else 0
+
+    def measured_by(entry: dict[str, Any]) -> str:
+        path = entry.get("measured_by")
+        if isinstance(path, str):
+            return path
+        # 1.3.0 entries recorded only posthook measurements.
+        return "posthook" if isinstance(entry.get("tokens_before"), int) else "native-adapter"
+
+    work = [e for e in entries if e.get("kind") != "recall"]
+    recalls = [e for e in entries if e.get("kind") == "recall"]
+    # Only a call where the bridge changed the output can claim a saving.
+    measured = [e for e in work if measured_by(e) in ("posthook", "native-git")]
+    direct = [e for e in work if measured_by(e) == "direct"]
+    native = [e for e in work if measured_by(e) == "native-adapter"]
+    before = sum(number(e, "tokens_before") for e in measured)
+    after = sum(number(e, "tokens_after") for e in measured)
+    call_cost = sum(number(e, "tokens_call") for e in entries)
+    recall_cost = sum(number(e, "tokens_recall") for e in recalls)
+    received = sum(number(e, "tokens_after") for e in work) + call_cost + recall_cost
+    omitted = sum(number(e, "omitted_chars") for e in work)
+    saving = before - after
+    net = saving - call_cost - recall_cost
+
+    def percent(part: int) -> str:
+        return f"{100.0 * part / before:.2f}%" if before else "not measured"
+
     counts: dict[str, int] = {}
     for entry in entries:
         tool = entry.get("tool")
         if isinstance(tool, str):
             counts[tool] = counts.get(tool, 0) + 1
     top = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:5]
-    if paired and before:
-        reduction = f"{100.0 * (before - after) / before:.2f}%"
-    else:
-        reduction = "not measured (no call recorded both sides)"
     return "\n".join([
         f"Usage log: {current}",
-        f"Calls logged: {len(entries)}",
-        f"Calls with a before/after estimate: {len(paired)}",
-        f"Estimated tokens before: {before}",
-        f"Estimated tokens after: {after}",
-        f"Estimated reduction: {reduction}",
+        f"Calls logged: {len(entries)} (work {len(work)}, recall {len(recalls)})",
+        f"Measured calls (bridge saw both sides): {len(measured)}",
+        f"Estimated tokens before compression: {before}",
+        f"Estimated tokens after compression: {after}",
+        f"Compression saving: {saving} ({percent(saving)})",
+        f"Tool-call arguments (all calls): {call_cost}",
+        f"Recall reads (re-reading omitted output): {recall_cost}",
+        f"Net saving after overhead: {net} ({percent(net)})",
+        f"Tokens the model received through the bridge: {received}",
+        f"Omitted characters still available for recall: {omitted} (about {(omitted + 3) // 4} tokens)",
+        f"Calls with no compression attempted (counted as overhead): {len(direct)}",
+        f"Calls through RTK native adapters (compression inside RTK, not measurable here): {len(native)}",
         "Basis: inferred — (UTF-8 bytes + 3) / 4 local estimate, not provider billing",
         "Top tools: " + ", ".join(f"{name} {count}" for name, count in top),
     ])
+
+
+def _mark_recall(paths: list[str], cwd_arg: Any) -> None:
+    """A read of the recall folder is a cost: it fetches omitted output back."""
+    root = (RTK_HOME / "recall").resolve()
+    for raw in paths:
+        try:
+            path = Path(raw).expanduser()
+            path = path if path.is_absolute() else Path(_working_directory(cwd_arg)) / path
+            resolved = path.resolve()
+        except (OSError, ValueError):
+            continue
+        if resolved == root or root in resolved.parents:
+            _call_stats["kind"] = "recall"
+            return
 
 
 def _dispatch_tool(name: str, args: dict[str, Any]) -> str:
@@ -946,6 +1050,7 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> str:
         paths = args.get("paths", [])
         if not isinstance(paths, list) or not paths or any(not isinstance(x, str) for x in paths):
             raise ValueError("paths must be a non-empty array of strings")
+        _mark_recall(paths, args.get("cwd"))
         if args.get("from") is not None or args.get("lines") is not None:
             return _read_range(paths, args.get("cwd"), args.get("from"), args.get("lines"),
                                bool(args.get("line_numbers")))
@@ -964,6 +1069,7 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> str:
             raise ValueError("args must be an array of strings")
         if not isinstance(paths, list) or any(not isinstance(x, str) for x in paths):
             raise ValueError("paths must be an array of strings")
+        _mark_recall(paths, args.get("cwd"))
         engine = "grep" if args.get("engine", "rg") == "grep" else "rg"
         # RTK's grep adapters require ripgrep internally. Claude Desktop may launch
         # MCP with a reduced PATH, so fall back to Python's standard-library regex

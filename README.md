@@ -39,7 +39,7 @@ Install is per-user under `%LOCALAPPDATA%\RTK\ClaudeDesktopBridge`. The installe
 
 ## What it does — and does not do
 
-- It provides MCP tools such as `rtk_run`, `rtk_shell`, `rtk_read`, `rtk_search`, `rtk_tree`, `rtk_git`, `rtk_stats`, and `rtk_status`. npm, pnpm and Cargo go through `rtk_run`; set `RTK_DESKTOP_DIAGNOSTICS=1` to also list the diagnostic and shortcut tools.
+- It provides MCP tools such as `rtk_run`, `rtk_shell`, `rtk_read`, `rtk_search`, `rtk_tree`, `rtk_git`, `rtk_stats`, `rtk_status`, and `rtk_posthook_test`. npm, pnpm and Cargo go through `rtk_run`; set `RTK_DESKTOP_DIAGNOSTICS=1` to also list those shortcut tools.
 - Compression is fail-closed: a posthook result is used only when it lowers the estimated token count; otherwise the original output is returned.
 - Output sizes and inferred token estimates (no content) are logged to `usage.jsonl`; set `RTK_DESKTOP_LOG=0` to turn this off. `rtk_stats` summarizes that file, and its numbers are local estimates, not provider billing.
 - Truncated output is saved unfiltered under `recall/` (last 50 files) and may contain secrets printed by a command.
@@ -91,17 +91,25 @@ The previously observed 44.26% reduction was an **offline `ctok` estimate for on
 
 ## Measuring your own savings
 
-Version 1.3.0 measures locally and labels every token figure `inferred`. It never reports a number it did not see.
+Version 1.3.1 measures locally and labels every token figure `inferred`. It never reports a number it did not see.
 
 1. Install the bundle and restart Claude Desktop.
 2. Ask Claude to call `rtk_posthook_test`. It reports characters and bytes before and after for a synthetic 400-line output. `PASS` means the engine posthook changed the sample.
-3. Do real work through the bridge, then ask Claude to call `rtk_stats`. It reports calls, estimated tokens before and after, and the reduction from `usage.jsonl`.
+3. Do real work through the bridge, then ask Claude to call `rtk_stats`.
 4. For one command compared in detail, run `benchmarks/measure_posthook_tokens.py` with a built `rtk.exe` (it needs the optional `ctok` package).
+
+`rtk_stats` counts all three costs:
+
+- **Returned output:** the tokens the model reads in the tool result.
+- **Tool-call arguments:** the tokens the model writes to call the tool.
+- **Recall reads:** the tokens spent reading omitted output back from `recall/`.
+
+It reports the compression saving, the overhead, and the net saving after overhead. A saving is claimed only for calls where the bridge changed the output and saw both sides. A call with no compression attempted counts as overhead, not as saving.
 
 What the numbers mean:
 
 - Token counts use `(UTF-8 bytes + 3) / 4`. They are local estimates, not provider billing.
-- `rtk_stats` totals only calls where both sides were measured. A command that runs through an RTK native adapter is logged with `tokens_before: null`, because RTK compresses inside its own process.
+- A call through an RTK native adapter (`rtk_read`, `rtk_search`, `rtk_git`) is logged with `tokens_before: null`, because RTK compresses inside its own process. `rtk_stats` counts those calls separately instead of dropping them.
 - The fail-closed gate keeps the original output whenever compression would not be smaller, so a bridge-caused increase cannot appear in the totals.
 - A real desktop session also reads the system prompt, tool list and history. Savings on tool output are only one part of the bill.
 

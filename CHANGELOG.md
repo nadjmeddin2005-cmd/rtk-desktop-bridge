@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.1 — Full token accounting and two fixes
+
+- Counts every cost in `usage.jsonl`: the returned output, the arguments the model writes for each tool call (`tokens_call`), and the reads that fetch omitted output back (`tokens_recall`).
+- `rtk_stats` now reports compression saving, tool-call cost, recall cost, net saving after overhead, and the tokens the model received through the bridge. A saving is claimed only for calls where the bridge saw both sides.
+- Records `omitted_chars` for truncated output, so the log shows how much text is still available for recall.
+- Fixes `rtk_posthook_test`: it is listed again, so the savings check in the README works.
+- Fixes `rtk_stats` undercounting: calls that never went through the posthook are now counted as direct or native-adapter calls instead of being dropped.
+
 ## 1.3.0 — Fail-closed size gate and token accounting
 
 - Compression is now fail-closed: the RTK posthook result is used only when it lowers the estimated token count. Equal or larger results return the original output unchanged, so a transform can never cost tokens.
